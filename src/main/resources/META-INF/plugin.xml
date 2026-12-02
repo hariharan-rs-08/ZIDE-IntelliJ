@@ -53,6 +53,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <b>0.1.7</b>
+        <ul>
+            <li>New Project Username and Password, pre-filled from Settings → Tools → Zide → Git; filled values are used for clone and branch validation and are not saved</li>
+            <li>Blank Username or Password falls back to the git credential helper or ~/.netrc</li>
+            <li>My services only is unchecked by default</li>
+        </ul>
         <b>0.1.6</b>
         <ul>
             <li>Build and Update Deployment (Ctrl+Shift+Alt+B): runs the ANT build, then deploys the produced zip; nothing is deployed if the build fails</li>

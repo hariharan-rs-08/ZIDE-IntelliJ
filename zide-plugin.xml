@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <plugins>
     <plugin id="com.zoho.intellij.zide"
-            url="https://github.com/hariharan-rs-19343/ZIDE-IntelliJ/releases/download/V0.1.6/zide-intelliJ-plugin-0.1.6.zip"
-            version="0.1.6">
+            url="https://github.com/hariharan-rs-19343/ZIDE-IntelliJ/releases/download/V0.1.7/zide-intelliJ-plugin-0.1.7.zip"
+            version="0.1.7">
         <name>ZIDE</name>
         <vendor>Zoho Corporation</vendor>
         <description><![CDATA[

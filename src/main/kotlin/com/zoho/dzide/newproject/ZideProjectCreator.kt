@@ -396,58 +396,116 @@ class ZideProjectCreator(private val result: ZideProjectWizardDialog.WizardResul
             projectDir
         }
 
-        // System credential only (git's helper, e.g. osxkeychain): Zoho repositories don't accept the
-        // Settings username:password. Prompts are disabled so a missing credential fails instead of hanging.
-        val cloneCommand = listOf(gitPath, "clone", "--progress", "-b", branchArg, repositoryUrl, cloneDest.absolutePath)
-        val cloneEnv = ZeroProxyManager.processEnv() + ("GIT_TERMINAL_PROMPT" to "0")
+        val typedUser = result.gitUsername.trim()
+        val typedPass = result.gitPassword
+        val useTypedCreds = typedUser.isNotEmpty() && typedPass.isNotEmpty()
 
-        val cloneResult = ProcessUtil.executeStreamingAndWait(
-            command = cloneCommand,
-            env = cloneEnv,
-            timeoutMs = 600_000,
-            shouldCancel = {
-                try {
-                    indicator.checkCanceled()
-                    false
-                } catch (_: ProcessCanceledException) {
-                    true
-                }
-            },
-            onStdout = { chunk -> updateIndicatorProgressLine(indicator, chunk) },
-            onStderr = { chunk -> updateIndicatorProgressLine(indicator, chunk) }
-        )
-        if (indicator.isCanceled) {
-            if (cloneDest != projectDir && cloneDest.exists()) {
-                cloneDest.deleteRecursively()
-            }
-            throw ProcessCanceledException()
-        }
-        if (cloneResult.exitCode != 0) {
-            if (cloneDest != projectDir && cloneDest.exists()) {
-                cloneDest.deleteRecursively()
-            }
-            val detail = ZideConfigRepoService.redactUrlUserInfo(cloneResult.stderr.takeLast(500))
-            if (CredentialResolver.looksLikeAuthFailure(cloneResult.stderr)) {
-                val source = CredentialResolver.resolveGitGlobal(repositoryUrl, gitPath)?.source ?: "no stored credential"
-                throw RuntimeException(
-                    "Git authentication failed ($source). Update the credential in your git credential helper " +
-                        "(e.g. Keychain Access) or ~/.netrc, then retry.\n\n$detail"
+        // Typed New Project credentials: GIT_ASKPASS + empty credential.helper so a stale keychain
+        // entry cannot win and nothing is stored. Blank fields → system credential helper / ~/.netrc.
+        var askPassScript: Path? = null
+        try {
+            val cloneCommand = if (useTypedCreds) {
+                listOf(
+                    gitPath, "-c", "credential.helper=",
+                    "clone", "--progress", "-b", branchArg, repositoryUrl, cloneDest.absolutePath
                 )
+            } else {
+                listOf(gitPath, "clone", "--progress", "-b", branchArg, repositoryUrl, cloneDest.absolutePath)
             }
-            throw RuntimeException("Git clone failed (exit code ${cloneResult.exitCode}): $detail")
-        }
 
-        if (cloneDest != projectDir) {
-            indicator.text2 = "Moving clone into project directory..."
-            try {
-                replaceDirectoryContents(projectDir, cloneDest)
-            } finally {
-                if (cloneDest.exists()) {
+            val cloneEnv = ZeroProxyManager.processEnv().toMutableMap()
+            cloneEnv["GIT_TERMINAL_PROMPT"] = "0"
+            if (useTypedCreds) {
+                askPassScript = createGitAskPassScript()
+                cloneEnv["GIT_ASKPASS"] = askPassScript.toString()
+                cloneEnv["DZIDE_GIT_USER"] = typedUser
+                cloneEnv["DZIDE_GIT_PASS"] = typedPass
+            }
+
+            val cloneResult = ProcessUtil.executeStreamingAndWait(
+                command = cloneCommand,
+                env = cloneEnv,
+                timeoutMs = 600_000,
+                shouldCancel = {
+                    try {
+                        indicator.checkCanceled()
+                        false
+                    } catch (_: ProcessCanceledException) {
+                        true
+                    }
+                },
+                onStdout = { chunk -> updateIndicatorProgressLine(indicator, chunk) },
+                onStderr = { chunk -> updateIndicatorProgressLine(indicator, chunk) }
+            )
+            if (indicator.isCanceled) {
+                if (cloneDest != projectDir && cloneDest.exists()) {
                     cloneDest.deleteRecursively()
                 }
+                throw ProcessCanceledException()
+            }
+            if (cloneResult.exitCode != 0) {
+                if (cloneDest != projectDir && cloneDest.exists()) {
+                    cloneDest.deleteRecursively()
+                }
+                val detail = ZideConfigRepoService.redactUrlUserInfo(cloneResult.stderr.takeLast(500))
+                if (CredentialResolver.looksLikeAuthFailure(cloneResult.stderr)) {
+                    if (useTypedCreds) {
+                        throw RuntimeException(
+                            "Git authentication failed (credentials entered in New Project). " +
+                                "Check username/password.\n\n$detail"
+                        )
+                    }
+                    val source = CredentialResolver.resolveGitGlobal(repositoryUrl, gitPath)?.source
+                        ?: "no stored credential"
+                    throw RuntimeException(
+                        "Git authentication failed ($source). Update the credential in your git credential helper " +
+                            "(e.g. Keychain Access) or ~/.netrc, then retry.\n\n$detail"
+                    )
+                }
+                throw RuntimeException("Git clone failed (exit code ${cloneResult.exitCode}): $detail")
+            }
+
+            if (cloneDest != projectDir) {
+                indicator.text2 = "Moving clone into project directory..."
+                try {
+                    replaceDirectoryContents(projectDir, cloneDest)
+                } finally {
+                    if (cloneDest.exists()) {
+                        cloneDest.deleteRecursively()
+                    }
+                }
+            }
+            indicator.text2 = "Clone complete"
+        } finally {
+            askPassScript?.let { path ->
+                try {
+                    Files.deleteIfExists(path)
+                } catch (_: Exception) {
+                }
             }
         }
-        indicator.text2 = "Clone complete"
+    }
+
+    /** Temporary executable script that prints username/password for git's GIT_ASKPASS protocol. */
+    private fun createGitAskPassScript(): Path {
+        val script = Files.createTempFile("dzide-git-askpass-", ".sh")
+        val content = """
+            #!/bin/sh
+            case "${'$'}1" in
+              *Username*|*username*) printf '%s\n' "${'$'}DZIDE_GIT_USER" ;;
+              *) printf '%s\n' "${'$'}DZIDE_GIT_PASS" ;;
+            esac
+        """.trimIndent() + "\n"
+        Files.writeString(script, content)
+        try {
+            Files.setPosixFilePermissions(
+                script,
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")
+            )
+        } catch (_: UnsupportedOperationException) {
+            script.toFile().setExecutable(true, true)
+        }
+        return script
     }
 
     /** Clears [target] children and moves [source] children into [target] (keeps [target] directory identity). */

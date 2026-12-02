@@ -13,6 +13,8 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextField
 import com.zoho.dzide.settings.CredentialResolver
+import com.zoho.dzide.settings.PasswordFieldWithToggle
+import com.zoho.dzide.settings.ZideSettingsState
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.GridBagConstraints
@@ -32,9 +34,11 @@ class ZideProjectWizardDialog(
     private val locationHint = JBLabel()
     private val jdkCombo = ComboBox<String>()
     private val serviceCombo = ComboBox<String>()
-    private val myServicesCheckBox = JBCheckBox("My services only", true)
+    private val myServicesCheckBox = JBCheckBox("My services only", false)
     private val vcsCombo = ComboBox(arrayOf("Git"))
     private val branchField = JBTextField("master")
+    private val gitUsernameField = JBTextField()
+    private val gitPasswordField = PasswordFieldWithToggle()
     private val remoteBuildRadio = JRadioButton("Remote Build", true)
     private val localBuildRadio = JRadioButton("Local Build")
     private val productUrlRadio = JRadioButton("Product Download URL")
@@ -51,6 +55,9 @@ class ZideProjectWizardDialog(
     init {
         title = "New ZIDE Project"
         setOKButtonText("Create")
+        val settings = ZideSettingsState.getInstance()
+        gitUsernameField.text = settings.gitUsername
+        gitPasswordField.text = settings.getPassword(ZideSettingsState.KEY_GIT_PASSWORD)
         init()
         loadProducts()
     }
@@ -186,6 +193,28 @@ class ZideProjectWizardDialog(
         gbc.gridx = 1; gbc.gridy = row; gbc.weightx = 1.0
         gbc.insets = Insets(0, 8, 8, 8)
         panel.add(JBLabel("<html><small>Select the branch for which you want to create the project</small></html>"), gbc)
+        row++
+
+        // Username
+        gbc.gridx = 0; gbc.gridy = row; gbc.weightx = 0.0
+        gbc.insets = Insets(8, 8, 2, 8)
+        panel.add(JLabel("Username:"), gbc)
+        gbc.gridx = 1; gbc.weightx = 1.0
+        panel.add(gitUsernameField, gbc)
+        row++
+
+        // Password
+        gbc.gridx = 0; gbc.gridy = row; gbc.weightx = 0.0
+        gbc.insets = Insets(8, 8, 2, 8)
+        panel.add(JLabel("Password:"), gbc)
+        gbc.gridx = 1; gbc.weightx = 1.0
+        panel.add(gitPasswordField, gbc)
+        row++
+
+        // Credentials hint
+        gbc.gridx = 1; gbc.gridy = row; gbc.weightx = 1.0
+        gbc.insets = Insets(0, 8, 8, 8)
+        panel.add(JBLabel("<html><small>Repository credentials. Leave blank to use git credential helper / ~/.netrc</small></html>"), gbc)
         row++
 
         // Separator
@@ -404,8 +433,14 @@ class ZideProjectWizardDialog(
         val downloadUrl: String,
         val miDeployment: Boolean = false,
         val startAfterCreate: Boolean = false,
-        val runnableServices: String = ""
-    )
+        val runnableServices: String = "",
+        val gitUsername: String = "",
+        val gitPassword: String = ""
+    ) {
+        override fun toString(): String =
+            "WizardResult(name=$name, location=$location, jdk=$jdk, branch=$branch, buildType=$buildType, " +
+                "serviceName=$serviceName, gitUsername=$gitUsername, gitPassword=***)"
+    }
 
     fun getResult(): WizardResult {
         val product = getSelectedProduct()
@@ -433,7 +468,9 @@ class ZideProjectWizardDialog(
             downloadUrl = product?.downloadUrl ?: "",
             miDeployment = miDeployCheckBox.isSelected,
             startAfterCreate = startAfterCreateCheckBox.isSelected,
-            runnableServices = runnableServicesField.text.trim()
+            runnableServices = runnableServicesField.text.trim(),
+            gitUsername = gitUsernameField.text.trim(),
+            gitPassword = gitPasswordField.text
         )
     }
 

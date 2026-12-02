@@ -17,16 +17,20 @@ import com.intellij.openapi.projectRoots.ProjectJdkTable
 import com.intellij.openapi.ui.ValidationInfo
 import com.intellij.ui.dsl.builder.*
 import com.zoho.dzide.settings.CredentialResolver
+import com.zoho.dzide.settings.PasswordFieldWithToggle
+import com.zoho.dzide.settings.ZideSettingsState
 import com.zoho.dzide.vcs.GitService
 import javax.swing.DefaultComboBoxModel
 import javax.swing.SwingUtilities
 
 class ZideNewProjectWizardStep(parentStep: NewProjectWizardStep) : AbstractNewProjectWizardStep(parentStep) {
 
+    private val settings = ZideSettingsState.getInstance()
     private val jdkProperty: GraphProperty<String> = propertyGraph.property("")
     private val serviceProperty: GraphProperty<String> = propertyGraph.property("")
-    private val myServicesOnlyProperty: GraphProperty<Boolean> = propertyGraph.property(true)
+    private val myServicesOnlyProperty: GraphProperty<Boolean> = propertyGraph.property(false)
     private val branchProperty: GraphProperty<String> = propertyGraph.property("master")
+    private val gitUsernameProperty: GraphProperty<String> = propertyGraph.property(settings.gitUsername)
     private val buildTypeProperty: GraphProperty<String> = propertyGraph.property("remote")
     private val buildUrlProperty: GraphProperty<String> = propertyGraph.property("")
     private val localBuildPathProperty: GraphProperty<String> = propertyGraph.property("")
@@ -34,6 +38,9 @@ class ZideNewProjectWizardStep(parentStep: NewProjectWizardStep) : AbstractNewPr
     private val miDeploymentProperty: GraphProperty<Boolean> = propertyGraph.property(false)
     private val startAfterCreateProperty: GraphProperty<Boolean> = propertyGraph.property(false)
     private val runnableServicesProperty: GraphProperty<String> = propertyGraph.property("")
+    private val gitPasswordField = PasswordFieldWithToggle().also {
+        it.text = settings.getPassword(ZideSettingsState.KEY_GIT_PASSWORD)
+    }
 
     private var products = listOf<CmToolApiClient.Product>()
     private val serviceModel = DefaultComboBoxModel<String>()
@@ -85,6 +92,21 @@ class ZideNewProjectWizardStep(parentStep: NewProjectWizardStep) : AbstractNewPr
             }
             row("") {
                 comment("Branch to clone from the repository (validated against remote)")
+            }
+
+            row("Username:") {
+                textField()
+                    .bindText(gitUsernameProperty)
+                    .columns(COLUMNS_MEDIUM)
+            }
+
+            row("Password:") {
+                cell(gitPasswordField)
+                    .align(AlignX.FILL)
+                    .resizableColumn()
+            }
+            row("") {
+                comment("Repository credentials. Leave blank to use git credential helper / ~/.netrc")
             }
 
             separator()
@@ -182,7 +204,9 @@ class ZideNewProjectWizardStep(parentStep: NewProjectWizardStep) : AbstractNewPr
             downloadUrl = selectedProduct?.downloadUrl ?: "",
             miDeployment = miDeploymentProperty.get(),
             startAfterCreate = startAfterCreateProperty.get(),
-            runnableServices = runnableServicesProperty.get().trim()
+            runnableServices = runnableServicesProperty.get().trim(),
+            gitUsername = gitUsernameProperty.get().trim(),
+            gitPassword = gitPasswordField.text
         )
 
         val creator = ZideProjectCreator(wizardResult)
@@ -200,12 +224,21 @@ class ZideNewProjectWizardStep(parentStep: NewProjectWizardStep) : AbstractNewPr
         if (branchText.isBlank()) {
             return ValidationInfo("Branch name cannot be empty", component)
         }
-        val selectedProduct = products.find { it.name == serviceProperty.get() }
+        val cleanServiceName = serviceProperty.get().removePrefix("★ ").trim()
+        val selectedProduct = products.find { it.name == cleanServiceName }
         val repoUrl = selectedProduct?.repositoryUrl
         if (repoUrl.isNullOrBlank()) return null
 
+        val username = gitUsernameProperty.get().trim()
+        val password = gitPasswordField.text
+        val credential = if (username.isNotEmpty() && password.isNotEmpty()) {
+            username to password
+        } else {
+            null
+        }
+
         return try {
-            if (!GitService.branchExists(repoUrl, branchText)) {
+            if (!GitService.branchExists(repoUrl, branchText, credential)) {
                 ValidationInfo("Branch '$branchText' not found in repository", component)
             } else null
         } catch (_: Exception) {

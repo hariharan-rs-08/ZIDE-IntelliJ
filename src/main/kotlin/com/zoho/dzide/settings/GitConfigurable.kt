@@ -100,11 +100,11 @@ class GitConfigurable : Configurable {
         updateHintLabel()
     }
 
-    /** Clone and branch listing never send these fields; they always use the system git credential. */
+    /** Prefills New Project username/password; blank fields there fall back to the system credential. */
     private fun updateHintLabel() {
         hintLabel?.foreground = com.intellij.util.ui.UIUtil.getContextHelpForeground()
-        hintLabel?.text = "New Project clone and branch listing use git's credential helper " +
-            "(e.g. osxkeychain) or ${CredentialResolver.SOURCE_NETRC}, not these fields."
+        hintLabel?.text = "Pre-filled into New Project; blank fields there fall back to git's " +
+            "credential helper / ${CredentialResolver.SOURCE_NETRC}."
     }
 
     override fun disposeUIResources() {

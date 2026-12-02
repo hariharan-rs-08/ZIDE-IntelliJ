@@ -10,9 +10,13 @@ object GitService {
 
     private val log = Logger.getInstance(GitService::class.java)
 
-    fun branchExists(repoUrl: String, branchName: String): Boolean {
+    fun branchExists(
+        repoUrl: String,
+        branchName: String,
+        credential: Pair<String, String>? = null
+    ): Boolean {
         return try {
-            val refs = lsRemote(repoUrl)
+            val refs = lsRemote(repoUrl, credential)
             val fullRef = "refs/heads/$branchName"
             refs.any { it == fullRef }
         } catch (e: Exception) {
@@ -21,9 +25,12 @@ object GitService {
         }
     }
 
-    fun listRemoteBranches(repoUrl: String): List<String> {
+    fun listRemoteBranches(
+        repoUrl: String,
+        credential: Pair<String, String>? = null
+    ): List<String> {
         return try {
-            lsRemote(repoUrl)
+            lsRemote(repoUrl, credential)
                 .filter { it.startsWith("refs/heads/") }
                 .map { it.removePrefix("refs/heads/") }
                 .sorted()
@@ -33,14 +40,26 @@ object GitService {
         }
     }
 
-    private fun lsRemote(repoUrl: String): List<String> {
+    private fun lsRemote(
+        repoUrl: String,
+        credential: Pair<String, String>? = null
+    ): List<String> {
         val cmd: LsRemoteCommand = Git.lsRemoteRepository()
             .setRemote(repoUrl)
             .setHeads(true)
 
-        // System credential only (git's helper / ~/.netrc), same as the New Project clone.
-        CredentialResolver.resolveGitGlobal(repoUrl)?.let {
-            cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(it.username, it.secret))
+        when {
+            credential != null -> {
+                cmd.setCredentialsProvider(
+                    UsernamePasswordCredentialsProvider(credential.first, credential.second)
+                )
+            }
+            else -> {
+                // System credential only (git's helper / ~/.netrc) when New Project fields are blank.
+                CredentialResolver.resolveGitGlobal(repoUrl)?.let {
+                    cmd.setCredentialsProvider(UsernamePasswordCredentialsProvider(it.username, it.secret))
+                }
+            }
         }
 
         return cmd.call().map { it.name }

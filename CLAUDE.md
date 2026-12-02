@@ -3,7 +3,7 @@
 ## Project Identity
 
 - Plugin ID: `com.zoho.dzide`
-- Current Version: 0.1.6
+- Current Version: 0.1.7
 - Language: Kotlin 2.2.0, JVM 21
 - Build: Gradle 9.0 (Kotlin DSL), IntelliJ Platform Plugin 2.16.0
 - Target IDE: IntelliJ IDEA 2024.3+ (Community or Ultimate)
@@ -128,9 +128,9 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 - Application-level persistence in `dzide-settings.xml`
 - Passwords encrypted via IntelliJ PasswordSafe
 - Zide page: "Use custom protoc for ANT builds" (default off) + Protoc path (protoc executable or its bin folder; mandatory when enabled — Apply refused otherwise). Build and Build and Update Deployment pass `-Dprotobuf_local_dir=<dir> -Dprotobuf_dir=<dir>` (overrides build/ant.properties, never edits it) and prepend `<dir>` to PATH
-- Credential resolution (`settings/CredentialResolver`): Settings value wins; if blank, fall back to global — CMTool → `~/.zide/zide.conf` (`zide.cmtools.authtoken`); Wget → `~/.wgetrc` → `~/.netrc`; Git → `git credential fill` (osxkeychain etc.) → `~/.netrc` (clone/branch listing skip Settings); Zoho Repo → `~/.hgrc [auth]` → `~/.netrc`
+- Credential resolution (`settings/CredentialResolver`): Settings value wins; if blank, fall back to global — CMTool → `~/.zide/zide.conf` (`zide.cmtools.authtoken`); Wget → `~/.wgetrc` → `~/.netrc`; Git Settings pre-fill New Project Username/Password (typed values used for clone/branch listing via GIT_ASKPASS; blank → `git credential fill` / `~/.netrc`); Zoho Repo → `~/.hgrc [auth]` → `~/.netrc`
 - CMTool and Wget are mandatory: missing in both → action blocked with "Open Settings" dialog; startup balloon
-- Git clone (New Project) and branch listing use the system git credential only (git credential helper / `~/.netrc`) — never the Settings Git username/password (Zoho repositories don't accept `username:password`). Settings Wget creds via temp `WGETRC`
+- New Project shows Username/Password (pre-filled from Settings → Tools → Zide → Git). When both are filled, clone and branch listing use those via GIT_ASKPASS (with `credential.helper=` so nothing is stored). When blank, fall back to git credential helper / `~/.netrc`. Settings Wget creds via temp `WGETRC`
 - Plugin never writes to the system credential store (no `git credential approve/reject`, no keychain writes)
 
 ## Keyboard Shortcuts

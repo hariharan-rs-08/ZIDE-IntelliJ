@@ -4,6 +4,19 @@ All notable changes to the ZIDE IntelliJ plugin are documented here.
 
 ---
 
+## [0.1.7] — 2026-12-02
+
+### Added
+- **Repository credentials on New Project** — Username and Password fields on both the New Project wizard and the ZIDE New Project dialog. They are pre-filled from Settings → Tools → Zide → Git (password stays masked, with a show/hide toggle).
+  - When both are filled, git clone and branch validation use those credentials. Git is started with an empty credential helper, so a stale keychain entry cannot override them and nothing is stored afterwards.
+  - Leave either field blank to fall back to git's credential helper or `~/.netrc`.
+  - Values typed for this create are not written back to Settings or the system credential store.
+
+### Changed
+- **My services only is off by default** — the service list shows every product until you check the box.
+
+---
+
 ## [0.1.6] — 2026-11-22
 
 ### Added
