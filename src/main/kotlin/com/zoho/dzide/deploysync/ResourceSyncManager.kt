@@ -14,6 +14,8 @@ import com.zoho.dzide.tomcat.TomcatServerProvider
 import com.zoho.dzide.util.ProcessUtil
 import com.zoho.dzide.util.ShellUtil
 import com.zoho.dzide.util.ZeroProxyManager
+import com.zoho.dzide.config.replacer.DeployFileRepatcher
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -255,15 +257,35 @@ class ResourceSyncManager(private val project: Project) : Disposable {
 
             try {
                 Files.createDirectories(destinationPath.parent)
-                Files.copy(Path.of(filePath), destinationPath, StandardCopyOption.REPLACE_EXISTING)
-                log("Auto-copy PARENT_SERVICE=$parentService; copied: $filePath -> $destinationPath")
+                if (filePath.endsWith(".properties") && destinationPath.exists()) {
+                    mergePropertiesInto(Path.of(filePath), destinationPath)
+                    log("Auto-copy PARENT_SERVICE=$parentService; merged: $filePath -> $destinationPath")
+                } else {
+                    Files.copy(Path.of(filePath), destinationPath, StandardCopyOption.REPLACE_EXISTING)
+                    log("Auto-copy PARENT_SERVICE=$parentService; copied: $filePath -> $destinationPath")
+                }
                 copied = true
+                for (line in DeployFileRepatcher.reapply(projectRoot, destinationPath)) log(line)
             } catch (e: Exception) {
                 log("Resource copy failed for $filePath: ${e.message}")
             }
         }
         if (!copied && mappings.isNotEmpty()) {
             log("No auto-copy mapping matched for: ${Path.of(filePath).fileName}")
+        }
+    }
+
+    /**
+     * Keeps keys that exist only in the deployment copy (e.g. added by Update Deployment's build);
+     * the project file's own entries win. See [PropertiesMerger].
+     */
+    private fun mergePropertiesInto(source: Path, destination: Path) {
+        val projectText = Files.readString(source, StandardCharsets.ISO_8859_1)
+        val deploymentText = Files.readString(destination, StandardCharsets.ISO_8859_1)
+        val kept = PropertiesMerger.deploymentOnlyKeys(projectText, deploymentText)
+        Files.writeString(destination, PropertiesMerger.merge(projectText, deploymentText), StandardCharsets.ISO_8859_1)
+        if (kept.isNotEmpty()) {
+            log("  Kept ${kept.size} deployment-only key(s): ${kept.take(10).joinToString(", ")}${if (kept.size > 10) ", …" else ""}")
         }
     }
 
@@ -306,6 +328,15 @@ class ResourceSyncManager(private val project: Project) : Disposable {
         log("Deploy sync triggered for .$fileExtension file: ${Path.of(filePath).fileName}")
         ideaLog.info("Deploy sync: file=${Path.of(filePath).fileName}, server=${refreshed.name}, tomcatPath=${refreshed.path}, autoCopy=${refreshed.zideAutoResourceCopyRaw}, hooks=${refreshed.zideHookTasksRaw}")
 
+        // Eclipse order (ModifiedResourceProcessor): auto-copy first, then resource-modify hooks,
+        // so a hook can still post-process the copied file.
+        if (refreshed.zideAutoResourceCopyRaw.isNullOrBlank()) {
+            log("No auto-copy mappings configured. Skipping resource copy for: ${Path.of(filePath).fileName}")
+        } else {
+            val parentService = resolveParentServiceName(refreshed)
+            runAutoCopyForFile(projectRoot, refreshed, filePath, projectDirectoryName, parentService)
+        }
+
         val relativePath = PathResolver.stripProjectPrefix(
             PathResolver.toProjectRelativePath(projectRoot, filePath), m19ProjectName
         )
@@ -322,13 +353,6 @@ class ResourceSyncManager(private val project: Project) : Disposable {
         }
         if (!hookMatched && hookMappings.isNotEmpty()) {
             log("No hook mapping matched for: $relativePath")
-        }
-
-        if (refreshed.zideAutoResourceCopyRaw.isNullOrBlank()) {
-            log("No auto-copy mappings configured. Skipping resource copy for: ${Path.of(filePath).fileName}")
-        } else {
-            val parentService = resolveParentServiceName(refreshed)
-            runAutoCopyForFile(projectRoot, refreshed, filePath, projectDirectoryName, parentService)
         }
     }
 

@@ -50,16 +50,20 @@ intellijPlatform {
             name = "Zoho"
         }
         description = """
-            ZIDE — Zoho's internal development workflow for IntelliJ IDEA. Create projects, manage Tomcat servers, deploy, debug, and iterate on code.
+            ZIDE is the IntelliJ plugin for day-to-day Zoho service development. It creates a service project from CMTool, runs that service on a local Tomcat, and keeps the deployed app up to date while you edit code.
+            <h3>Create a project</h3>
+            <p>Choose <b>File → New → Project → ZIDE</b>. Pick the service, branch, and build (a download URL or a local zip). Username and Password are filled from <b>Settings → Tools → Zide → Git</b> when those are saved; leave them blank to use your git credential helper. ZIDE clones the repository, unpacks the build, patches deployment config, and registers the Tomcat server.</p>
+            <h3>Run and debug</h3>
+            <p>Start, stop, restart, and debug from the <b>ZIDE</b> menu or the <b>SAS-ZIDE</b> tool window. Debug launches Tomcat with the debugger attached. <b>App Logs</b> shows the service log.</p>
+            <h3>Keep the deployment current</h3>
             <ul>
-                <li>New Project Wizard — create ZIDE projects with CMTool service selection, git clone, and build deployment</li>
-                <li>Server Management — Add, run, debug, stop, and restart Tomcat servers with JPDA auto-attach</li>
-                <li>Update Deployment — Custom Build (remote URL) or Local Build (zip file) with ANT hooks</li>
-                <li>Deploy Sync on Save — auto-compile, hot-swap, ANT hooks, and resource copy on file save</li>
-                <li>Deployment Properties — edit Host Name, IAM Server, ports, and database configuration</li>
-                <li>Settings — CMTool Auth Token, Wget credentials, Git path, and Zoho Repository</li>
-                <li>Auto-Update — checks GitHub releases for newer versions on startup</li>
+                <li><b>Save</b> — Java files compile straight into the deployment. In a debug session the changed class is hot-swapped. Other files are copied across, or passed through the service ANT hooks.</li>
+                <li><b>Update Deployment</b> — replace the running build from a download URL or a local zip.</li>
+                <li><b>Build and Update Deployment</b> — run the project's ANT build, then deploy the zip that build produced.</li>
+                <li><b>Deployment Properties</b> — set host name, IAM server, ports, and database before the next start.</li>
             </ul>
+            <h3>Set up once</h3>
+            <p><b>Settings → Tools → Zide</b> stores the CMTool token, Wget credentials, Git path and repository username/password, and the Zoho Repository credential. ZIDE uses these when it lists services, clones, and downloads builds.</p>
         """.trimIndent()
     }
 }

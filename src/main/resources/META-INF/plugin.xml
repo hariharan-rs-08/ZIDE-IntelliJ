@@ -53,6 +53,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <b>0.1.8</b>
+        <ul>
+            <li>Start and Debug run Tomcat on the Project SDK and record it as ZIDE.PROJECT_JRE_HOME; a missing JDK blocks the start</li>
+            <li>Saving a .properties file merges into the deployment copy instead of wiping deployment-only keys, then reapplies config replacements</li>
+            <li>Deploy sync copies the file first, then runs resource-modify ANT hooks</li>
+        </ul>
         <b>0.1.7</b>
         <ul>
             <li>New Project Username and Password, pre-filled from Settings → Tools → Zide → Git; filled values are used for clone and branch validation and are not saved</li>
@@ -523,4 +529,9 @@
         <listener class="com.zoho.dzide.deploysync.DeploySyncFileCreationListener"
                   topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
     </applicationListeners>
+
+    <projectListeners>
+        <listener class="com.zoho.dzide.tomcat.ProjectSdkSyncListener"
+                  topic="com.intellij.openapi.roots.ModuleRootListener"/>
+    </projectListeners>
 </idea-plugin>

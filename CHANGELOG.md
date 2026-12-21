@@ -4,6 +4,20 @@ All notable changes to the ZIDE IntelliJ plugin are documented here.
 
 ---
 
+## [0.1.8] — 2026-12-21
+
+### Added
+- **Tomcat runs on the Project SDK** — Start and Debug export `JRE_HOME` / `JAVA_HOME` from the Project SDK (or the webapp module's SDK). Changing the SDK in Project Structure updates `ZIDE.PROJECT_JRE_HOME` in `.zide_resources/service.xml` automatically. The Output tab shows the Java path in use; a missing JDK blocks the start, and a `setenv.sh` that overrides it is flagged.
+
+### Fixed
+- **Deploy sync no longer wipes deployment `.properties` entries** — saving a project `.properties` file merges it into the deployment copy: your values win, keys that exist only in the deployment (for example, added by Update Deployment) are kept, and DB / HTTP replacements are re-applied to that file.
+- **Deploy sync order matches Eclipse** — the file is copied first and resource-modify ANT hooks run afterwards, so a hook's changes are no longer overwritten by the copy.
+
+### Changed
+- **Plugin description** — the Plugins page now explains what ZIDE is for and how to create a project, run it, and keep the deployment current.
+
+---
+
 ## [0.1.7] — 2026-12-02
 
 ### Added

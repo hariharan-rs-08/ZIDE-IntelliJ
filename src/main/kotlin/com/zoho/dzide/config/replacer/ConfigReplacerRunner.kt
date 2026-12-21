@@ -26,7 +26,8 @@ object ConfigReplacerRunner {
         deploymentFolder: String,
         serviceProps: Map<String, String>,
         zideProps: Map<String, String>,
-        branch: String
+        branch: String,
+        onlyFile: File? = null
     ): Result {
         val projectName = serviceProps["ZIDE.PARENT_SERVICE"]?.takeIf { it.isNotBlank() }
             ?: serviceProps["ZIDE.SERVICE_KEY"].orEmpty()
@@ -51,7 +52,7 @@ object ConfigReplacerRunner {
             try {
                 messages.add("install.xml: ${installXml.absolutePath}")
                 messages.add("replace root: $replaceRoot")
-                touched += applyInstallXml(installXml, props, branch, replaceRoot, messages)
+                touched += applyInstallXml(installXml, props, branch, replaceRoot, messages, onlyFile)
             } catch (e: Exception) {
                 log.warn("install.xml replace failed: ${e.message}", e)
                 messages.add("install.xml error: ${e.message}")
@@ -60,7 +61,7 @@ object ConfigReplacerRunner {
             val installProps = resolveInstallProperties(projectPath, serviceProps)
             if (installProps != null && installProps.exists()) {
                 try {
-                    val count = InstallPropertiesReplacer.apply(installProps, replaceRoot, props)
+                    val count = InstallPropertiesReplacer.apply(installProps, replaceRoot, props, onlyFile)
                     touched += count
                     messages.add("install.properties applied ($count files)")
                 } catch (e: Exception) {
@@ -75,7 +76,7 @@ object ConfigReplacerRunner {
             if (dbXml != null && dbXml.exists()) {
                 try {
                     messages.add("db recipe: ${dbXml.absolutePath}")
-                    touched += applyInstallXml(dbXml, props, "default", replaceRoot, messages)
+                    touched += applyInstallXml(dbXml, props, "default", replaceRoot, messages, onlyFile)
                 } catch (e: Exception) {
                     log.warn("db recipe replace failed: ${e.message}", e)
                     messages.add("db recipe error: ${e.message}")
@@ -96,7 +97,8 @@ object ConfigReplacerRunner {
         props: Map<String, String>,
         branch: String,
         replaceRoot: String,
-        messages: MutableList<String>
+        messages: MutableList<String>,
+        onlyFile: File? = null
     ): Int {
         val parser = InstallXmlParser(installXml, props)
         val activeBranch = if (parser.isConfigurationExists(branch)) branch else "default"
@@ -108,6 +110,7 @@ object ConfigReplacerRunner {
             val relPath = key.substring(0, colon)
             val type = key.substring(colon + 1).lowercase()
             val target = File(replaceRoot, relPath.removePrefix("/").removePrefix(File.separator))
+            if (onlyFile != null && !isSameFile(target, onlyFile)) continue
             if (!target.exists()) {
                 messages.add("Skip missing file: ${target.absolutePath}")
                 continue
@@ -127,6 +130,13 @@ object ConfigReplacerRunner {
             }
         }
         return touched
+    }
+
+    /** Canonical-path comparison so symlinks / `..` segments do not defeat the single-file filter. */
+    internal fun isSameFile(a: File, b: File): Boolean = try {
+        a.canonicalFile == b.canonicalFile
+    } catch (_: Exception) {
+        a.absoluteFile.normalize() == b.absoluteFile.normalize()
     }
 
     internal fun resolveReplaceRoot(

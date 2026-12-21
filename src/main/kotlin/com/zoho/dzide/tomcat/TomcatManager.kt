@@ -112,8 +112,47 @@ class TomcatManager(private val project: Project) : Disposable {
         return withProxy
     }
 
-    private fun buildCatalinaEnvVars(server: TomcatServer, debugPort: Int? = null): Map<String, String> {
+    /**
+     * Java runtime for Tomcat: Project SDK → service.xml ZIDE.PROJECT_JRE_HOME → JRE_HOME/JAVA_HOME.
+     * Returns false (start must abort) when the stored path is not a valid Java home.
+     */
+    private fun applyJavaRuntime(server: TomcatServer, env: MutableMap<String, String>): Boolean {
+        val projectPath = project.basePath
+        if (projectPath == null) {
+            log("Java runtime: inherited from environment")
+            return true
+        }
+        ProjectJreResolver.syncToServiceXml(project)?.let {
+            log("Updated ${ProjectJreResolver.PROPERTY} in service.xml from Project SDK: $it")
+        }
+        val jreHome = ProjectJreResolver.storedJreHome(projectPath)
+        if (jreHome == null) {
+            log("Java runtime: inherited from environment (no Project SDK / ${ProjectJreResolver.PROPERTY})")
+            return true
+        }
+        if (!ProjectJreResolver.isValidJavaHome(jreHome)) {
+            val message = "Java runtime not found at $jreHome (${ProjectJreResolver.PROPERTY}). " +
+                "Pick an installed JDK in File > Project Structure > Project > SDK. Server will not start."
+            logError(message)
+            NotificationUtil.error(project, message)
+            return false
+        }
+        env["JRE_HOME"] = jreHome
+        env["JAVA_HOME"] = jreHome
+        log("Java runtime: $jreHome")
+        if (ProjectJreResolver.setenvOverridesJava(server.path)) {
+            logError(
+                "Warning: ${Path.of(server.path, "bin", "setenv.sh")} sets JRE_HOME/JAVA_HOME and overrides the Project SDK. " +
+                    "Remove it from setenv.sh to use $jreHome."
+            )
+        }
+        return true
+    }
+
+    /** Null when the start must be aborted (invalid Java runtime). */
+    private fun buildCatalinaEnvVars(server: TomcatServer, debugPort: Int? = null): Map<String, String>? {
         val env = mutableMapOf("CATALINA_PID" to "pid.file")
+        if (!applyJavaRuntime(server, env)) return null
         if (debugPort != null) {
             env["JPDA_ADDRESS"] = "*:$debugPort"
             env["JPDA_TRANSPORT"] = "dt_socket"
@@ -530,7 +569,7 @@ class TomcatManager(private val project: Project) : Disposable {
             log("Port: ${server.port}")
             log("======================================")
 
-            val env = buildCatalinaEnvVars(server)
+            val env = buildCatalinaEnvVars(server) ?: return@executeOnPooledThread
             val exportChain = ShellUtil.buildExportChain(env)
             val command = ShellUtil.buildShellCommand(
                 *exportChain.toTypedArray(),
@@ -609,7 +648,7 @@ class TomcatManager(private val project: Project) : Disposable {
             log("HTTP port: ${server.port}, Debug port: $debugPort")
             log("======================================")
 
-            val env = buildCatalinaEnvVars(server, debugPort)
+            val env = buildCatalinaEnvVars(server, debugPort) ?: return@executeOnPooledThread
             val exportChain = ShellUtil.buildExportChain(env)
             val command = ShellUtil.buildShellCommand(
                 *exportChain.toTypedArray(),

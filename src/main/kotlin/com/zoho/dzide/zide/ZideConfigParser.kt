@@ -237,6 +237,18 @@ object ZideConfigParser {
         inMemoryCache.remove(projectPath)
     }
 
+    /**
+     * Reads one property straight from `.zide_resources/service.xml`, without requiring
+     * zide_properties.xml (unlike [readZideConfig]). Null when the file or the property is absent.
+     */
+    fun readServiceProperty(projectPath: String, propertyName: String): String? {
+        val serviceXmlPath = Path.of(projectPath, ".zide_resources", "service.xml")
+        if (!serviceXmlPath.exists()) return null
+        val regex = Regex("""<property\s+name="${Regex.escape(propertyName)}"\s+value="([^"]*)"""")
+        return regex.find(serviceXmlPath.readText())?.groupValues?.get(1)
+            ?.replace("&quot;", "\"")?.replace("&amp;", "&")
+    }
+
     /** Updates a property in `.zide_resources/service.xml` (e.g. ZIDE.DO_REPLACE). */
     fun setServiceProperty(projectPath: String, propertyName: String, value: String) {
         val serviceXmlPath = Path.of(projectPath, ".zide_resources", "service.xml")

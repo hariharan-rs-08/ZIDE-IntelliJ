@@ -32,6 +32,7 @@ class DzidePlugin : ProjectActivity {
         autoConfigureLibraries(project)
 
         ApplicationManager.getApplication().executeOnPooledThread {
+            com.zoho.dzide.tomcat.ProjectJreResolver.syncToServiceXml(project)
             updateZideConfigRepo(project)
             val updateInfo = PluginUpdateChecker.checkForUpdate()
             if (updateInfo != null) {

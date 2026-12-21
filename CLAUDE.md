@@ -3,7 +3,7 @@
 ## Project Identity
 
 - Plugin ID: `com.zoho.dzide`
-- Current Version: 0.1.7
+- Current Version: 0.1.8
 - Language: Kotlin 2.2.0, JVM 21
 - Build: Gradle 9.0 (Kotlin DSL), IntelliJ Platform Plugin 2.16.0
 - Target IDE: IntelliJ IDEA 2024.3+ (Community or Ultimate)
@@ -59,7 +59,8 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 
 ## Server Lifecycle
 
-- **Start:** configureProjectLibraries → configureCompilerOutput → buildProjectAndWait → cleanWorkDir → pre-start scripts → patchDeploymentConfigs (install.xml → server.xml.orig → server.xml → webapp copy; `Servers/` only when no .orig) → `sh catalina.sh run` with CATALINA_OPTS
+- **Start:** configureProjectLibraries → configureCompilerOutput → buildProjectAndWait → cleanWorkDir → pre-start scripts → patchDeploymentConfigs (install.xml → server.xml.orig → server.xml → webapp copy; `Servers/` only when no .orig) → `sh catalina.sh run` with CATALINA_OPTS + JRE_HOME/JAVA_HOME
+- **Java runtime:** Project SDK (owning module's SDK, else Project SDK) is mirrored into service.xml `ZIDE.PROJECT_JRE_HOME` by `ProjectJreResolver` (on project open, on `ModuleRootListener.rootsChanged` via `ProjectSdkSyncListener`, and before Start/Debug), then exported as JRE_HOME/JAVA_HOME. Blank → inherited env. Missing `bin/java` → start blocked. `tomcat/bin/setenv.sh` setting JRE_HOME/JAVA_HOME → warning (never edited)
 - **Debug:** same as start but `sh catalina.sh jpda run` with JPDA_ADDRESS=*:port, then auto-attaches RemoteConfiguration; auto hot-swap enabled (no dialog)
 - **Stop:** destroyProcess → fallback catalina.sh stop -force → lsof + kill -9
 - **Dispose:** on IDE quit, all processes destroyed + force-kill by port
@@ -67,7 +68,8 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 ## Deploy Sync (VFS events via BulkFileListener)
 
 - `.java` → IntelliJ auto-build compiles directly to WEB-INF/classes/ (compiler output redirected) → triggerHotSwap if debug session active → Tomcat reloadable=true detects changes in run mode
-- Other file save (VFileContentChangeEvent) → match hook task mappings → run ANT targets → match auto-copy mappings → copy files
+- Other file save (VFileContentChangeEvent) → match auto-copy mappings → copy files → match hook task mappings → run ANT targets (Eclipse `ModifiedResourceProcessor` order: copy, then hooks)
+- Auto-copy of a `.properties` file whose deployment copy exists → `PropertiesMerger` (project entries win, deployment-only keys kept under a marker block) instead of overwrite; every copied/merged file then gets `DeployFileRepatcher` (install.xml / install.properties / DB recipe for that one file via `ConfigReplacerRunner.run(onlyFile)`, else hardcoded patcher for configuration.properties / persistence / security), regardless of DO_REPLACE
 - File creation (VFileCreateEvent) → same as save: hooks + auto-copy
 - File move (VFileMoveEvent) → same as save: hooks + auto-copy
 - File deletion (VFileDeleteEvent, in before()) → match auto-copy mappings → delete corresponding file from deployment

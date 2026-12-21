@@ -12,7 +12,16 @@ object InstallPropertiesReplacer {
 
     private val separator = Regex("""#\+#""")
 
-    fun apply(installProperties: File, deploymentFolder: String, zideProperties: Map<String, String>): Int {
+    /**
+     * [onlyFile] limits the run to that one target (deploy-sync re-patch after a copy); templates are
+     * skipped then, since they would replace the whole file.
+     */
+    fun apply(
+        installProperties: File,
+        deploymentFolder: String,
+        zideProperties: Map<String, String>,
+        onlyFile: File? = null
+    ): Int {
         val lines = installProperties.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         val grouped = LinkedHashMap<String, MutableList<List<String>>>()
         for (line in lines) {
@@ -25,7 +34,9 @@ object InstallPropertiesReplacer {
         var touched = 0
         for ((relPath, props) in grouped) {
             val type = props.firstOrNull()?.getOrNull(1)?.lowercase() ?: "text"
+            if (onlyFile != null && !ConfigReplacerRunner.isSameFile(File(deploymentFolder, relPath), onlyFile)) continue
             if (type.startsWith("template")) {
+                if (onlyFile != null) continue
                 val srcRel = props.firstOrNull()?.getOrNull(2) ?: continue
                 val src = File(installProperties.parentFile, srcRel)
                 val dest = File(deploymentFolder, relPath)
