@@ -17,11 +17,11 @@ import kotlin.io.path.writeText
  * 1. configuration.properties — DB driver, URL, port, vendor, credentials, schema, http.port
  * 2. persistence-configurations.xml — DBName, DSAdapter, StartDBServer
  * 3. security-properties.xml — IAM server, service name, logout page
- * 4. server.xml — HTTPS Connector rewrite (SSLEnabled + keystore attrs), Context, shutdown port,
- *    deployOnStartup, HTTP Connector port
+ * 4. server.xml — Context, shutdown port, deployOnStartup, HTTP Connector port; HTTPS connectors that
+ *    install.xml / server.xml already provide are fixed by [HttpsConnectorFixer] (never added)
  * 5. web.xml — JSP servlet for dynamic compilation
  *
- * Does NOT download or overwrite sas.keystore (App. Server container owns it).
+ * Does NOT download or overwrite sas.keystore (App. Server container owns it) and holds no keystore password.
  */
 object DeploymentConfigPatcher {
 
@@ -42,7 +42,9 @@ object DeploymentConfigPatcher {
         val dbHost: String?,
         val schemaName: String?,
         /** `{deploymentFolder}/{deploy.folder.basepath}` — see [com.zoho.dzide.parser.PathResolver.resolveTomcatHome]. */
-        val tomcatHome: String = Path.of(deploymentFolder, "AdventNet", "Sas", "tomcat").toString()
+        val tomcatHome: String = Path.of(deploymentFolder, "AdventNet", "Sas", "tomcat").toString(),
+        /** service.xml `ZIDE.TOMCAT_VERSION` (e.g. `10.1.63.0`); null → read from catalina.jar. */
+        val tomcatVersion: String? = null
     ) {
         val isPgsql: Boolean get() = dbType?.uppercase() == "PGSQL"
     }
@@ -54,7 +56,8 @@ object DeploymentConfigPatcher {
         val securityPatched: Boolean = false,
         val configPropertiesPatched: Boolean = false,
         val skipped: Boolean = false,
-        val httpsPortUpdated: Boolean = false,
+        /** Secret-free descriptions of HTTPS connector fixes ("WARNING:" prefix = Tomcat won't open the port). */
+        val httpsActions: List<String> = emptyList(),
         val keystoreMissing: Boolean = false,
         val errors: List<String> = emptyList()
     )
@@ -62,12 +65,12 @@ object DeploymentConfigPatcher {
     fun patchAll(ctx: PatchContext, project: Project? = null): PatchResult {
         val errors = mutableListOf<String>()
 
-        // No .orig restore (can wipe SSL). Rewrite HTTPS connector, then Context / Host patches.
-        val httpsPortUpdated = try {
-            ensureHttpsConnector(ctx)
+        // No .orig restore (can wipe SSL). Fix existing HTTPS connector(s), then Context / Host patches.
+        val https = try {
+            fixHttpsConnectors(ctx, project)
         } catch (e: Exception) {
             errors.add("HTTPS connector: ${e.message}")
-            false
+            HttpsFix(emptyList(), false)
         }
         val serverXmlOk = try {
             patchServerXml(ctx)
@@ -81,14 +84,6 @@ object DeploymentConfigPatcher {
         val securityOk = try { patchSecurityProperties(ctx) } catch (e: Exception) { errors.add("security-properties.xml: ${e.message}"); false }
         val configPropsOk = try { patchConfigurationProperties(ctx) } catch (e: Exception) { errors.add("configuration.properties: ${e.message}"); false }
 
-        val keystorePath = Path.of(ctx.tomcatHome, "conf", "sas.keystore")
-        val keystoreMissing = !keystorePath.exists()
-        if (keystoreMissing) {
-            val msg = "tomcat/conf/sas.keystore not found — HTTPS will fail. App. Server container must ship the keystore."
-            log.warn(msg)
-            NotificationUtil.warn(project, msg)
-        }
-
         return PatchResult(
             serverXmlPatched = serverXmlOk,
             webXmlPatched = webXmlOk,
@@ -96,70 +91,72 @@ object DeploymentConfigPatcher {
             securityPatched = securityOk,
             configPropertiesPatched = configPropsOk,
             skipped = false,
-            httpsPortUpdated = httpsPortUpdated,
-            keystoreMissing = keystoreMissing,
+            httpsActions = https.actions,
+            keystoreMissing = https.keystoreMissing,
             errors = errors
         )
     }
 
+    data class HttpsFix(val actions: List<String>, val keystoreMissing: Boolean)
+
     /**
-     * Rewrite HTTPS Connector(s) to the working Eclipse zharehub SSL attrs.
-     * Preserves the HTTP 8080 connector (never matches redirectPort="8443").
-     * Removes all HTTPS/8443 duplicates and inserts exactly one SSL connector.
+     * Runs [HttpsConnectorFixer] on `conf/server.xml.orig` and `conf/server.xml` (whichever exist).
+     * Tomcat version: [PatchContext.tomcatVersion], else catalina.jar. [HttpsFix.keystoreMissing] is true
+     * when a remaining SSL connector points at a keystore file that is not there.
      */
-    fun ensureHttpsConnector(ctx: PatchContext): Boolean {
-        val port = ctx.httpsPort?.takeIf { it.isNotBlank() } ?: "8443"
-        val serverXml = Path.of(ctx.tomcatHome, "conf", "server.xml")
-        if (!serverXml.exists()) return false
-
-        val sslConnector =
-            """<Connector SSLEnabled="true" acceptCount="100" clientAuth="false" connectionTimeout="20000" debug="4" disableUploadTimeout="true" enableLookups="false" keystoreFile="conf/sas.keystore" keystorePass="N5${'$'}0IfC:4o:^KJ" keystoreType="JKS" maxSpareThreads="75" maxThreads="150" minSpareThreads="25" parseBodyMethods="POST,PUT" port="$port" relaxedQueryChars="[]|{}" scheme="https" secure="true" sslProtocol="TLS" useBodyEncodingForURI="true"/>"""
-
-        var content = serverXml.readText()
-        val allConnectors = Regex(
-            """<Connector\b[^>]*?/?>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        ).findAll(content).map { it.value }.toList()
-
-        // Attribute port= only — not redirectPort=
-        val httpsPortAttr = Regex("""(?<![A-Za-z])port\s*=\s*"${Regex.escape(port)}"""", RegexOption.IGNORE_CASE)
-        val httpPortAttr = Regex("""(?<![A-Za-z])port\s*=\s*"8080"""", RegexOption.IGNORE_CASE)
-        val sslEnabledAttr = Regex("""SSLEnabled\s*=\s*"true"""", RegexOption.IGNORE_CASE)
-        val schemeHttpsAttr = Regex("""scheme\s*=\s*"https"""", RegexOption.IGNORE_CASE)
-
-        fun isHttpConnector(connector: String): Boolean = httpPortAttr.containsMatchIn(connector)
-
-        fun isHttpsCandidate(connector: String): Boolean {
-            if (isHttpConnector(connector)) return false
-            return httpsPortAttr.containsMatchIn(connector) ||
-                sslEnabledAttr.containsMatchIn(connector) ||
-                schemeHttpsAttr.containsMatchIn(connector)
+    fun fixHttpsConnectors(ctx: PatchContext, project: Project? = null): HttpsFix {
+        val conf = Path.of(ctx.tomcatHome, "conf")
+        val version = ctx.tomcatVersion?.takeIf { it.isNotBlank() } ?: readTomcatServerNumber(ctx.tomcatHome)
+        val actions = mutableListOf<String>()
+        val keystores = mutableSetOf<String>()
+        for (name in listOf("server.xml.orig", "server.xml")) {
+            val file = conf.resolve(name).toFile()
+            if (!file.isFile) continue
+            val result = HttpsConnectorFixer.fix(file, ctx.httpsPort, version)
+            actions += result.actions
+            keystores += result.keystoreFiles
         }
-
-        val httpsConnectors = allConnectors.filter { isHttpsCandidate(it) }
-        for (dup in httpsConnectors) {
-            content = content.replace(dup, "")
+        val missing = keystores.filter { !resolveKeystore(ctx.tomcatHome, it).exists() }
+        if (missing.isNotEmpty()) {
+            val msg = "Keystore ${missing.joinToString(", ")} not found in Tomcat — HTTPS will fail. " +
+                "App. Server container must ship the keystore."
+            log.warn(msg)
+            if (project != null) NotificationUtil.warn(project, msg)
         }
-        // Clean blank lines left by removals
-        content = content.replace(Regex("""(\r?\n)[ \t]*(\r?\n){2,}"""), "$1$1")
+        actions.forEach { log.info(it) }
+        return HttpsFix(actions, missing.isNotEmpty())
+    }
 
-        val httpConnectorMatch = Regex(
-            """<Connector\b[^>]*?/?>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-        ).findAll(content).firstOrNull { isHttpConnector(it.value) }
+    /** Keystore paths in server.xml are relative to CATALINA_BASE and may use `${catalina.base}`. */
+    private fun resolveKeystore(tomcatHome: String, file: String): Path {
+        val expanded = file.replace("\${catalina.base}", tomcatHome).replace("\${catalina.home}", tomcatHome)
+        val path = Path.of(expanded)
+        return if (path.isAbsolute) path else Path.of(tomcatHome).resolve(path)
+    }
 
-        content = if (httpConnectorMatch != null) {
-            content.replace(
-                httpConnectorMatch.value,
-                httpConnectorMatch.value + "\n\n    " + sslConnector
-            )
-        } else {
-            content.replace("</Service>", "        $sslConnector\n    </Service>")
+    /** `server.number` from `{tomcatHome}/lib/catalina.jar` (e.g. `10.1.34.0`), or null when unreadable. */
+    internal fun readTomcatServerNumber(tomcatHome: String): String? {
+        val jar = Path.of(tomcatHome, "lib", "catalina.jar")
+        if (!jar.exists()) return null
+        return try {
+            java.util.jar.JarFile(jar.toFile()).use { jf ->
+                val entry = jf.getEntry("org/apache/catalina/util/ServerInfo.properties") ?: return null
+                val props = java.util.Properties()
+                jf.getInputStream(entry).use { props.load(it) }
+                props.getProperty("server.number")?.takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            log.debug("Could not read Tomcat version from $jar: ${e.message}")
+            null
         }
+    }
 
-        serverXml.writeText(content)
-        log.info("Rewrote HTTPS Connector (port=$port); preserved HTTP connector; removed ${httpsConnectors.size} prior HTTPS candidate(s)")
-        return true
+    /** True only for Tomcat 7.x / 8.0.x (no SSLHostConfig). Unknown version → false (modern form). */
+    internal fun usesLegacySslAttributes(serverNumber: String?): Boolean {
+        val parts = serverNumber?.split('.')?.mapNotNull { it.trim().toIntOrNull() } ?: return false
+        val major = parts.getOrNull(0) ?: return false
+        val minor = parts.getOrNull(1) ?: 0
+        return major < 8 || (major == 8 && minor == 0)
     }
 
     fun patchServerXml(ctx: PatchContext): Boolean {
@@ -443,7 +440,8 @@ $JSP_SERVLET_MARKER"""
             dbUser = zideProps["ZIDE_DB_USER"],
             dbPass = zideProps["ZIDE_DB_PASS"],
             dbHost = zideProps["ZIDE_DB_HOST"],
-            schemaName = zideProps["ZIDE.SCHEMA_NAME"]
+            schemaName = zideProps["ZIDE.SCHEMA_NAME"],
+            tomcatVersion = serviceProps["ZIDE.TOMCAT_VERSION"]?.trim()?.ifEmpty { null }
         )
         return if (tomcatHome.isNullOrBlank()) base else base.copy(tomcatHome = tomcatHome)
     }

@@ -163,11 +163,16 @@ class InstallXmlParser(installXml: File, private val properties: Map<String, Str
         val regex = Regex("""\{([A-Za-z0-9._]+)\}""")
         regex.findAll(input).forEach { match ->
             val key = match.groupValues[1]
-            val value = properties[key]
+            // Eclipse ZideParser.replacePlaceHolders adds ZIDE.LINE_SEPARATOR = line.separator.
+            val value = properties[key] ?: if (key == LINE_SEPARATOR_KEY) System.lineSeparator() else null
             if (value != null) {
                 out = out.replace(match.value, value)
             }
         }
         return out
+    }
+
+    companion object {
+        const val LINE_SEPARATOR_KEY = "ZIDE.LINE_SEPARATOR"
     }
 }

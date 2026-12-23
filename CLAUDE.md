@@ -3,7 +3,7 @@
 ## Project Identity
 
 - Plugin ID: `com.zoho.dzide`
-- Current Version: 0.1.8
+- Current Version: 0.1.9
 - Language: Kotlin 2.2.0, JVM 21
 - Build: Gradle 9.0 (Kotlin DSL), IntelliJ Platform Plugin 2.16.0
 - Target IDE: IntelliJ IDEA 2024.3+ (Community or Ultimate)
@@ -29,9 +29,9 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 
 - `DzidePlugin.kt` — ProjectActivity startup (logs init, checks ~/.wgetrc, auto-update check)
 - `actions/` — AnAction classes (Start, Stop, Debug, Build, BuildAndUpdateDeployment, UpdateDeployment, AppLogs, ClearAppLogs, DeploymentProperties, Add/Edit/Remove Server, Restart, Refresh, RunHooks, CustomBuild, Uninstall)
-- `tomcat/` — TomcatManager (lifecycle, compiler output config, build-before-start, project libraries), TomcatServerProvider (CRUD)
-- `deploysync/` — DeploySyncFileCreationListener (BulkFileListener for create/move/save/delete), ResourceSyncManager (ANT hooks, hot-swap trigger, auto-resource copy, file delete sync), AntResolver, BuildOutputLocator (finds the ANT build output zip)
-- `zide/` — ZideConfigParser, DeploymentConfigPatcher (server.xml, web.xml, persistence, security, HTTP port — no keystore/HTTPS connector), ZideSetupWizard, DeploymentPropertiesDialog
+- `tomcat/` — PreLaunchHookRunner (Zide.properties `hooks.preservicelaunch.all.calltasks`), TomcatManager (lifecycle, compiler output config, build-before-start, project libraries), TomcatServerProvider (CRUD)
+- `deploysync/` — AntHookExecutor (shared `ant -f … clone -Dtarget=X` runner), DeploySyncFileCreationListener (BulkFileListener for create/move/save/delete), ResourceSyncManager (ANT hooks, hot-swap trigger, auto-resource copy, file delete sync), AntResolver, BuildOutputLocator (finds the ANT build output zip)
+- `zide/` — ZideConfigParser, DeploymentConfigPatcher (server.xml, web.xml, persistence, security, HTTP port), HttpsConnectorFixer (DOM fix-up of existing HTTPS connectors), ZideConfigRepoService + ZideGitRepoSync (zide config repo clone/update), ZideSetupWizard, DeploymentPropertiesDialog
 - `config/replacer/` — data-driven install.xml / install.properties Replacer at launch (Eclipse parity)
 - `newproject/` — ZideProjectCreator, wizard dialogs/steps, CmToolApiClient
 - `dependency/` — DependencyLinker (WEB-INF/lib project library)
@@ -59,7 +59,7 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 
 ## Server Lifecycle
 
-- **Start:** configureProjectLibraries → configureCompilerOutput → buildProjectAndWait → cleanWorkDir → pre-start scripts → patchDeploymentConfigs (install.xml → server.xml.orig → server.xml → webapp copy; `Servers/` only when no .orig) → `sh catalina.sh run` with CATALINA_OPTS + JRE_HOME/JAVA_HOME
+- **Start:** prepareLaunch (zide config repo update if Settings toggle on → pre-launch ANT hook; hook failure aborts) → configureProjectLibraries → configureCompilerOutput → buildProjectAndWait → cleanWorkDir → pre-start scripts → patchDeploymentConfigs (install.xml → server.xml.orig → server.xml → HTTPS connector fix-up → webapp copy; `Servers/` only when no .orig) → `sh catalina.sh run` with CATALINA_OPTS + JRE_HOME/JAVA_HOME
 - **Java runtime:** Project SDK (owning module's SDK, else Project SDK) is mirrored into service.xml `ZIDE.PROJECT_JRE_HOME` by `ProjectJreResolver` (on project open, on `ModuleRootListener.rootsChanged` via `ProjectSdkSyncListener`, and before Start/Debug), then exported as JRE_HOME/JAVA_HOME. Blank → inherited env. Missing `bin/java` → start blocked. `tomcat/bin/setenv.sh` setting JRE_HOME/JAVA_HOME → warning (never edited)
 - **Debug:** same as start but `sh catalina.sh jpda run` with JPDA_ADDRESS=*:port, then auto-attaches RemoteConfiguration; auto hot-swap enabled (no dialog)
 - **Stop:** destroyProcess → fallback catalina.sh stop -force → lsof + kill -9
@@ -105,6 +105,14 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 - Zide module hook: `{repo}/.zide_resources/zide_hook/build.xml` target=`zidemodulehook`
 - ANT command: `ant -f {build.xml} -Dbasedir={baseDir} clone -Dtarget={target} -DREPOSITORY_PATH=... -DDEPLOYMENT_PATH=... -DZIDE.PARENT_SERVICE=...`
 
+**Start / Debug (pre-launch hook, Eclipse `preLaunchHook`):**
+- Targets from Zide.properties `hooks.preservicelaunch.all.calltasks` (comma list), run in order via `{repo}/.zide_resources/zide_build/build.xml` (or stored `zideBuildXmlPath`) after the zide repo update
+- Not configured → nothing runs. Configured but ANT / build.xml missing, or a target fails → error + notification, server not started
+
+**Zide config repo (`{project parent}/zide`):**
+- Git clone: `git fetch` → fast-forward only (`merge --ff-only @{u}`); skipped (local copy used) when history diverged or incoming changes touch locally edited/untracked files; never stashes, resets or commits. hg clone: `hg pull -u`
+- On project open (background) and before every Start/Debug (Settings → Tools → Zide toggle, default on; 20s fetch timeout, never blocks the launch)
+
 **Deploy Sync / Build:**
 - Build action: runs `ant` in `{project}/build/` directory
 - Deploy-sync hooks: uses `{repo}/.zide_resources/zide_build/build.xml` with targets from Zide.properties `hooks.resourcemodify.all.calltasks`
@@ -118,7 +126,9 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
   - persistence-configurations.xml: DBName=postgres, StartDBServer=false
   - security-properties.xml: IAM server, service name, logout URL
   - configuration.properties: DB driver, URL, port, vendor, credentials, http.port
-- Plugin **never** downloads or overwrites `sas.keystore` and **never** injects HTTPS Connector (App. Server container owns SSL; Eclipse-aligned)
+- Plugin **never** downloads or overwrites `sas.keystore`, **never** adds an HTTPS Connector and holds **no** keystore password (App. Server container owns SSL; Eclipse-aligned)
+- HTTPS connector fix-up (`HttpsConnectorFixer`, DOM, on server.xml.orig + server.xml after replacement, every start and in Update Deployment): Tomcat 8.5-style connector (`keystoreFile`/`keystorePass`/`sslProtocol`…) → `SSLHostConfig` + `Certificate` using the connector's own keystore attributes (Tomcat ≥ 8.5 from service.xml `ZIDE.TOMCAT_VERSION`, else catalina.jar; 7/8.0 keep the legacy form); valid nested connectors kept (only `port` → `ZIDE.HTTPS_PORT`); duplicate SSL connectors on a port removed as whole elements; plain `scheme="https"` connectors without SSL untouched; log messages carry no attribute values
+- install.xml placeholders: `{ZIDE.LINE_SEPARATOR}` = system line separator (Eclipse parity), so nested multi-line connector entries apply
 - Existing reloadable="false" auto-migrated to "true"
 
 ## Settings (Settings > Tools > Zide)
@@ -129,6 +139,7 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 - Zoho Repository: Username + Password (PasswordSafe)
 - Application-level persistence in `dzide-settings.xml`
 - Passwords encrypted via IntelliJ PasswordSafe
+- Zide page: "Update the zide config repository before every Start/Debug" (default on; fast-forward only)
 - Zide page: "Use custom protoc for ANT builds" (default off) + Protoc path (protoc executable or its bin folder; mandatory when enabled — Apply refused otherwise). Build and Build and Update Deployment pass `-Dprotobuf_local_dir=<dir> -Dprotobuf_dir=<dir>` (overrides build/ant.properties, never edits it) and prepend `<dir>` to PATH
 - Credential resolution (`settings/CredentialResolver`): Settings value wins; if blank, fall back to global — CMTool → `~/.zide/zide.conf` (`zide.cmtools.authtoken`); Wget → `~/.wgetrc` → `~/.netrc`; Git Settings pre-fill New Project Username/Password (typed values used for clone/branch listing via GIT_ASKPASS; blank → `git credential fill` / `~/.netrc`); Zoho Repo → `~/.hgrc [auth]` → `~/.netrc`
 - CMTool and Wget are mandatory: missing in both → action blocked with "Open Settings" dialog; startup balloon

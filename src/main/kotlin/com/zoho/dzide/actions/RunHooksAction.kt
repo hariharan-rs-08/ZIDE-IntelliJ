@@ -9,6 +9,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.zoho.dzide.deploysync.AntHookExecutor
 import com.zoho.dzide.deploysync.AntResolver
 import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.util.ConsoleUtil
@@ -171,7 +172,7 @@ object RunHooksAction {
                             "\n--- ${hook.label} (${hook.target}) ---\n",
                             ConsoleViewContentType.SYSTEM_OUTPUT)
 
-                        val success = UpdateDeploymentAction.runAntHook(
+                        val success = AntHookExecutor.runAntHook(
                             console = console,
                             project = project,
                             antExec = ctx.antExec,

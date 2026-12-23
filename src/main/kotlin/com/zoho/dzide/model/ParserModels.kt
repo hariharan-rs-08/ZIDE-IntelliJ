@@ -5,7 +5,9 @@ data class ModuleZidePropsData(
     val zideFolderPath: String? = null,
     val launchVmArguments: String? = null,
     val hookTasksRaw: String? = null,
-    val autoResourceCopyRaw: String? = null
+    val autoResourceCopyRaw: String? = null,
+    /** `hooks.preservicelaunch.all.calltasks` — ANT targets run before every Start/Debug (comma-separated). */
+    val preLaunchTasksRaw: String? = null
 )
 
 data class HookTaskMapping(

@@ -9,6 +9,7 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
+import com.zoho.dzide.deploysync.AntHookExecutor
 import com.zoho.dzide.deploysync.AntResolver
 import com.zoho.dzide.model.TomcatServer
 import com.zoho.dzide.tomcat.TomcatManager
@@ -266,7 +267,7 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
 
                         ConsoleUtil.print(console, project, "[5/6] Running ANT hooks...\n", ConsoleViewContentType.SYSTEM_OUTPUT)
                         ConsoleUtil.print(console, project, "  Running pre-creation hook...\n", ConsoleViewContentType.SYSTEM_OUTPUT)
-                        val preCreationOk = runAntHook(
+                        val preCreationOk = AntHookExecutor.runAntHook(
                             console, project, antExec, buildXml, hookBaseDir,
                             "precreationhook", repositoryPath, deploymentPath, parentService,
                             emptyMap()
@@ -280,7 +281,7 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
                         val postHookBaseDir = Path.of(repositoryPath, ".zide_resources", "zide_build").toString()
                         val postBuildXml = Path.of(postHookBaseDir, "build.xml").toString()
                         ConsoleUtil.print(console, project, "  Running post-creation hook...\n", ConsoleViewContentType.SYSTEM_OUTPUT)
-                        val postCreationOk = runAntHook(
+                        val postCreationOk = AntHookExecutor.runAntHook(
                             console, project, antExec, postBuildXml, postHookBaseDir,
                             "postservicetarget", repositoryPath, deploymentPath, parentService,
                             mapOf(
@@ -296,7 +297,7 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
                         }
 
                         ConsoleUtil.print(console, project, "  Running zide module hook...\n", ConsoleViewContentType.SYSTEM_OUTPUT)
-                        val moduleHookOk = runAntHook(
+                        val moduleHookOk = AntHookExecutor.runAntHook(
                             console, project, antExec, buildXml, hookBaseDir,
                             "zidemodulehook", repositoryPath, deploymentPath, parentService,
                             emptyMap()
@@ -331,10 +332,14 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
                                 )
                             } else if (replacerResult.applied) {
                                 ConsoleUtil.print(console, project, "  Applied data-driven replacements (${replacerResult.filesTouched} file(s)).\n", ConsoleViewContentType.SYSTEM_OUTPUT)
+                                // install.xml may still carry the Tomcat 8.5-style HTTPS connector.
+                                val httpsFix = DeploymentConfigPatcher.fixHttpsConnectors(patchCtx, project)
+                                printHttpsActions(console, project, httpsFix.actions)
+                                if (httpsFix.keystoreMissing)
+                                    ConsoleUtil.print(console, project, "  Warning: keystore missing in tomcat/conf/ — HTTPS will not work\n", ConsoleViewContentType.LOG_WARNING_OUTPUT)
                             } else {
                                 val patchResult = DeploymentConfigPatcher.patchAll(patchCtx, project)
-                                if (patchResult.httpsPortUpdated)
-                                    ConsoleUtil.print(console, project, "  Rewrote HTTPS Connector (SSLEnabled + sas.keystore)\n", ConsoleViewContentType.SYSTEM_OUTPUT)
+                                printHttpsActions(console, project, patchResult.httpsActions)
                                 if (patchResult.serverXmlPatched)
                                     ConsoleUtil.print(console, project, "  Patched server.xml (Context, shutdown port, HTTP port)\n", ConsoleViewContentType.SYSTEM_OUTPUT)
                                 if (patchResult.webXmlPatched)
@@ -346,11 +351,11 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
                                 if (patchResult.configPropertiesPatched)
                                     ConsoleUtil.print(console, project, "  Patched configuration.properties\n", ConsoleViewContentType.SYSTEM_OUTPUT)
                                 if (patchResult.keystoreMissing)
-                                    ConsoleUtil.print(console, project, "  Warning: sas.keystore missing in tomcat/conf/ — HTTPS will not work\n", ConsoleViewContentType.LOG_WARNING_OUTPUT)
+                                    ConsoleUtil.print(console, project, "  Warning: keystore missing in tomcat/conf/ — HTTPS will not work\n", ConsoleViewContentType.LOG_WARNING_OUTPUT)
                                 for (err in patchResult.errors) {
                                     ConsoleUtil.print(console, project, "  Patch error: $err\n", ConsoleViewContentType.ERROR_OUTPUT)
                                 }
-                                if (!patchResult.httpsPortUpdated && !patchResult.serverXmlPatched && !patchResult.webXmlPatched &&
+                                if (patchResult.httpsActions.isEmpty() && !patchResult.serverXmlPatched && !patchResult.webXmlPatched &&
                                     !patchResult.persistencePatched && !patchResult.securityPatched &&
                                     !patchResult.configPropertiesPatched && patchResult.errors.isEmpty()
                                 ) {
@@ -374,6 +379,17 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
                     }
         }
 
+        /** HTTPS connector fix messages; "WARNING:" ones as warnings. Secret-free by construction. */
+        private fun printHttpsActions(console: ConsoleView, project: Project, actions: List<String>) {
+            for (action in actions) {
+                if (action.startsWith("WARNING:")) {
+                    ConsoleUtil.print(console, project, "  Warning: ${action.removePrefix("WARNING:").trim()}\n", ConsoleViewContentType.LOG_WARNING_OUTPUT)
+                } else {
+                    ConsoleUtil.print(console, project, "  $action\n", ConsoleViewContentType.SYSTEM_OUTPUT)
+                }
+            }
+        }
+
         fun readRepositoryPath(projectPath: String?): String? {
             if (projectPath == null) return null
             val repoPropsFile = Path.of(projectPath, ".zide_resources", "repository.properties")
@@ -392,51 +408,5 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
             return null
         }
 
-        fun runAntHook(
-            console: ConsoleView,
-            project: Project,
-            antExec: String,
-            buildXml: String,
-            buildBaseDir: String,
-            target: String,
-            repositoryPath: String,
-            deploymentPath: String,
-            parentService: String,
-            extraProps: Map<String, String>
-        ): Boolean {
-            val extraArgs = extraProps.entries.joinToString(" ") {
-                "-D${it.key}=${ShellUtil.shellEscapeSingleQuoted(it.value)}"
-            }
-
-            val command = ShellUtil.buildShellCommand(
-                "\"$antExec\"",
-                "-f", "\"$buildXml\"",
-                "-Dbasedir=\"$buildBaseDir\"",
-                "clone",
-                "-Dtarget=$target",
-                "-DREPOSITORY_PATH=$repositoryPath",
-                "-DDEPLOYMENT_PATH=$deploymentPath",
-                "-DZIDE.PARENT_SERVICE=$parentService",
-                extraArgs
-            )
-
-            ConsoleUtil.print(console, project, "$ ${command.last()}\n", ConsoleViewContentType.SYSTEM_OUTPUT)
-
-            val result = ProcessUtil.executeCapturing(
-                command = command,
-                workingDir = repositoryPath,
-                env = ZeroProxyManager.processEnv(),
-                timeoutMs = 300_000
-            )
-
-            if (result.stdout.isNotBlank()) {
-                ConsoleUtil.print(console, project, result.stdout + "\n", ConsoleViewContentType.NORMAL_OUTPUT)
-            }
-            if (result.stderr.isNotBlank()) {
-                ConsoleUtil.print(console, project, result.stderr + "\n", ConsoleViewContentType.ERROR_OUTPUT)
-            }
-
-            return result.exitCode == 0
-        }
     }
 }

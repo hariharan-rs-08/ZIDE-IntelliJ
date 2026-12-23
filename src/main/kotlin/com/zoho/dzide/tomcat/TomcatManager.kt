@@ -18,6 +18,7 @@ import com.zoho.dzide.config.replacer.ConfigReplacerRunner
 import com.zoho.dzide.model.TomcatServer
 import com.zoho.dzide.parser.ModuleZidePropsParser
 import com.zoho.dzide.parser.PathResolver
+import com.zoho.dzide.settings.ZideSettingsState
 import com.zoho.dzide.util.NotificationUtil
 import com.zoho.dzide.util.PortUtil
 import com.zoho.dzide.util.ShellUtil
@@ -25,6 +26,7 @@ import com.zoho.dzide.util.ZeroProxy
 import com.zoho.dzide.util.ZeroProxyManager
 import com.zoho.dzide.zide.DeploymentConfigPatcher
 import com.zoho.dzide.zide.ZideConfigParser
+import com.zoho.dzide.zide.ZideConfigRepoService
 import com.intellij.openapi.diagnostic.Logger
 import java.nio.file.Files
 import java.nio.file.Path
@@ -207,6 +209,7 @@ class TomcatManager(private val project: Project) : Disposable {
 
         // Eclipse createTomcatSetup runs on every launch, independent of DO_REPLACE.
         if (hasInstallXml) buildServerXml(patchCtx)
+        fixHttpsConnectors(patchCtx)
         copyServerXmlToWebapp(server, patchCtx)
         return true
     }
@@ -227,6 +230,26 @@ class TomcatManager(private val project: Project) : Disposable {
             }
         } catch (e: Exception) {
             logError("Failed to build server.xml: ${e.message}")
+        }
+    }
+
+    /**
+     * Tomcat 8.5+ HTTPS connector form for whatever install.xml / server.xml.orig produced
+     * (legacy keystoreFile attributes → SSLHostConfig, duplicates removed). Never adds a connector.
+     */
+    private fun fixHttpsConnectors(patchCtx: DeploymentConfigPatcher.PatchContext) {
+        try {
+            val fix = DeploymentConfigPatcher.fixHttpsConnectors(patchCtx, project)
+            logHttpsActions(fix.actions)
+            if (fix.keystoreMissing) logError("  Keystore missing in tomcat/conf/ — HTTPS will not work (App. Server must ship it)")
+        } catch (e: Exception) {
+            logError("HTTPS connector check failed: ${e.message}")
+        }
+    }
+
+    private fun logHttpsActions(actions: List<String>) {
+        for (action in actions) {
+            if (action.startsWith("WARNING:")) logError("  ${action.removePrefix("WARNING:").trim()}") else log("  $action")
         }
     }
 
@@ -252,17 +275,17 @@ class TomcatManager(private val project: Project) : Disposable {
         } else {
             log("Patching deployment configs for ${patchCtx.parentService}...")
             val result = DeploymentConfigPatcher.patchAll(patchCtx, project)
-            if (result.httpsPortUpdated) log("  Rewrote HTTPS Connector (SSLEnabled + sas.keystore); preserved HTTP connector")
+            logHttpsActions(result.httpsActions)
             if (result.serverXmlPatched) log("  Patched server.xml (Context, shutdown port, HTTP port)")
             if (result.webXmlPatched) log("  Patched web.xml (JSP servlet for dynamic compilation)")
             if (result.persistencePatched) log("  Patched persistence-configurations.xml (DBName, DSAdapter, StartDBServer)")
             if (result.securityPatched) log("  Patched security-properties.xml (IAM server, service name, logout URL)")
             if (result.configPropertiesPatched) log("  Patched configuration.properties (DB driver, URL, port, vendor, credentials)")
-            if (result.keystoreMissing) logError("  sas.keystore missing in tomcat/conf/ — HTTPS will not work (App. Server must ship it)")
+            if (result.keystoreMissing) logError("  Keystore missing in tomcat/conf/ — HTTPS will not work (App. Server must ship it)")
             for (err in result.errors) {
                 logError("  Patch error: $err")
             }
-            if (!result.httpsPortUpdated && !result.serverXmlPatched && !result.webXmlPatched &&
+            if (result.httpsActions.isEmpty() && !result.serverXmlPatched && !result.webXmlPatched &&
                 !result.persistencePatched && !result.securityPatched && !result.configPropertiesPatched &&
                 result.errors.isEmpty()
             ) {
@@ -520,6 +543,28 @@ class TomcatManager(private val project: Project) : Disposable {
      * Pre-start setup before launching Tomcat. server.xml is handled afterwards by
      * [patchDeploymentConfigs] (install.xml → server.xml.orig → server.xml → webapp copy).
      */
+    /**
+     * Eclipse launch parity, run before the usual pre-start setup on Start and Debug:
+     * 1. zide config repo sync (never blocks),
+     * 2. pre-launch ANT hook `hooks.preservicelaunch.all.calltasks` (failure aborts the launch).
+     * Returns false to abort the launch.
+     */
+    private fun prepareLaunch(server: TomcatServer): Boolean {
+        val projectPath = project.basePath ?: return true
+        if (ZideSettingsState.getInstance().zideRepoSyncOnStart) {
+            ZideConfigRepoService.syncBeforeLaunch(projectPath)?.let { log(it) }
+        }
+
+        val hook = PreLaunchHookRunner.run(project, server, consoleView) { log(it) }
+        if (!hook.ok) {
+            val message = hook.message ?: "Pre-launch hook failed — server not started"
+            logError(message)
+            NotificationUtil.error(project, message)
+            return false
+        }
+        return true
+    }
+
     fun runPreStartSetup(server: TomcatServer) {
         log("--- Pre-start setup ---")
         configureProjectLibraries(server)
@@ -560,6 +605,7 @@ class TomcatManager(private val project: Project) : Disposable {
                 }
             }
 
+            if (!prepareLaunch(server)) return@executeOnPooledThread
             runPreStartSetup(server)
             if (!patchDeploymentConfigs(server)) return@executeOnPooledThread
 
@@ -640,6 +686,7 @@ class TomcatManager(private val project: Project) : Disposable {
                 return@executeOnPooledThread
             }
 
+            if (!prepareLaunch(server)) return@executeOnPooledThread
             runPreStartSetup(server)
             if (!patchDeploymentConfigs(server)) return@executeOnPooledThread
 

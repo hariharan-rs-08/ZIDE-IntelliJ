@@ -19,6 +19,12 @@ object ModuleZidePropsParser {
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
+    const val PRE_LAUNCH_TASKS_KEY = "hooks.preservicelaunch.all.calltasks"
+
+    /** Comma-separated ANT target list (`hooks.*.calltasks`) → trimmed, non-blank targets in order. */
+    fun parseTargetList(raw: String?): List<String> =
+        raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
     fun resolveModuleZidePropsPath(
         zideFolderPath: String,
         repositoryModuleDir: String,
@@ -57,7 +63,8 @@ object ModuleZidePropsParser {
                 zidePropertiesPath = zidePropertiesPath,
                 launchVmArguments = properties["launch.vmarguments"]?.trim()?.ifEmpty { null },
                 hookTasksRaw = properties["hooks.resourcemodify.all.calltasks"]?.trim()?.ifEmpty { null },
-                autoResourceCopyRaw = properties["deploy.autoresource.copy"]?.trim()?.ifEmpty { null }
+                autoResourceCopyRaw = properties["deploy.autoresource.copy"]?.trim()?.ifEmpty { null },
+                preLaunchTasksRaw = properties[PRE_LAUNCH_TASKS_KEY]?.trim()?.ifEmpty { null }
             )
             cache[zidePropertiesPath] = CacheEntry(mtimeMs, data)
             data

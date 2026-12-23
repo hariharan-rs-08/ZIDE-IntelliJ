@@ -33,7 +33,9 @@ class ZideSettingsState : PersistentStateComponent<ZideSettingsState.State> {
         /** When true, [protocPath] is passed to ANT builds (protobuf_local_dir / protobuf_dir + PATH). */
         var protocEnabled: Boolean = false,
         /** protoc executable or the folder containing it. */
-        var protocPath: String = ""
+        var protocPath: String = "",
+        /** Fast-forward the `{workspace}/zide` config repo before every Start/Debug (local edits are kept). */
+        var zideRepoSyncOnStart: Boolean = true
     )
 
     private var myState = State()
@@ -91,6 +93,10 @@ class ZideSettingsState : PersistentStateComponent<ZideSettingsState.State> {
     var protocPath: String
         get() = myState.protocPath
         set(value) { myState.protocPath = value }
+
+    var zideRepoSyncOnStart: Boolean
+        get() = myState.zideRepoSyncOnStart
+        set(value) { myState.zideRepoSyncOnStart = value }
 
     fun getPassword(key: String): String {
         val attributes = credentialAttributes(key)

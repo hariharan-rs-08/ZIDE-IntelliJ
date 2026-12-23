@@ -4,6 +4,22 @@ All notable changes to the ZIDE IntelliJ plugin are documented here.
 
 ---
 
+## [0.1.9] — 2026-12-23
+
+### Added
+- **Zide config repo stays current (Git)** — the `zide` folder next to the project is fetched on project open and before every Start/Debug, then fast-forwarded. Local edits are kept: when incoming changes touch a locally edited or untracked file, or history has diverged, the update is skipped and the local copy is used. Nothing is stashed, reset or committed, and an unreachable server never blocks the launch. Toggle: Settings → Tools → Zide → "Update the zide config repository before every Start/Debug" (on by default).
+- **Pre-launch ANT hook** — Start and Debug run the targets in the service's `Zide.properties` key `hooks.preservicelaunch.all.calltasks` (Eclipse `preLaunchHook`), in order, through `.zide_resources/zide_build/build.xml`. A failing target, or a missing ANT / build.xml, stops the launch with an error.
+
+### Fixed
+- **HTTPS on Tomcat 10.1** — Tomcat 8.5-style HTTPS connectors (`keystoreFile`, `keystorePass`, `sslProtocol`, …), which Tomcat 10.1 ignores so 8443 never opened, are converted to `SSLHostConfig` + `Certificate` using the connector's own keystore settings. Applies on Tomcat 8.5, 9, 10.1 and 11; Tomcat 7 and 8.0 keep the attribute form.
+  - server.xml is edited with an XML parser: whole connectors only, single or double quotes, comments untouched — no orphaned `SSLHostConfig` elements.
+  - A connector that is already valid is left alone apart from its port; duplicate SSL connectors on one port are removed.
+  - The plugin no longer adds an HTTPS connector of its own and contains no keystore password; log messages never include one.
+- **Nested connector entries in install.xml apply** — `{ZIDE.LINE_SEPARATOR}` is now replaced (as in Eclipse), so multi-line install.xml entries such as the `SSLHostConfig` connector are no longer skipped.
+- **Rewritten XML files keep their line breaks** — the XML declaration stays on its own line and the file ends with a newline.
+
+---
+
 ## [0.1.8] — 2026-12-21
 
 ### Added

@@ -16,8 +16,9 @@ import java.nio.file.Files
 import java.util.regex.Pattern
 
 /**
- * Clones / updates the shared Eclipse ZIDE config Mercurial repo into `{workspace}/zide`
- * (Eclipse `ServiceAPI.cloneZideProject` parity).
+ * Clones / updates the shared Eclipse ZIDE config repo in `{workspace}/zide`
+ * (Eclipse `ServiceAPI.cloneZideProject` parity). New clones use Mercurial; an existing Git clone
+ * is fast-forwarded by [ZideGitRepoSync], which never touches local edits.
  */
 object ZideConfigRepoService {
 
@@ -28,6 +29,7 @@ object ZideConfigRepoService {
 
     private const val CLONE_TIMEOUT_MS = 600_000L
     private const val PULL_TIMEOUT_MS = 300_000L
+    private const val LAUNCH_PULL_TIMEOUT_MS = 30_000L
     private const val CREDENTIAL_TIMEOUT_MS = 15_000
 
     private val log = Logger.getInstance(ZideConfigRepoService::class.java)
@@ -44,7 +46,8 @@ object ZideConfigRepoService {
     fun resolveZideDir(workspaceDir: File): File = File(workspaceDir, REPO_NAME)
 
     /**
-     * Clone if missing, otherwise `hg pull -u`. Create must abort when this returns [EnsureResult.success] false.
+     * Clone if missing, otherwise update it: Git clone → [ZideGitRepoSync], Mercurial clone → `hg pull -u`.
+     * Create must abort when this returns [EnsureResult.success] false.
      */
     fun ensureCloned(workspaceDir: File, indicator: ProgressIndicator? = null): EnsureResult {
         val zideDir = resolveZideDir(workspaceDir)
@@ -52,6 +55,18 @@ object ZideConfigRepoService {
             "Updating ZIDE config repository..."
         } else {
             "Cloning ZIDE config repository..."
+        }
+
+        if (isGitClone(zideDir)) {
+            val result = ZideGitRepoSync.sync(
+                zideDir,
+                ZideGitRepoSync.Timeouts.BACKGROUND,
+                shouldCancel = { checkCanceled(indicator) },
+                onProgress = { indicator?.text2 = it }
+            )
+            if (indicator?.isCanceled == true) throw ProcessCanceledException()
+            logGitResult(zideDir, result)
+            return EnsureResult(true, zideDir, "Git: ${result.message}")
         }
 
         val hg = findHgExecutable()
@@ -90,6 +105,48 @@ object ZideConfigRepoService {
                 zideDir.takeIf { looksLikeZideRepo(it) },
                 redactUrlUserInfo(e.message ?: "Unknown error")
             )
+        }
+    }
+
+    fun isGitClone(zideDir: File): Boolean = File(zideDir, ".git").exists()
+
+    /**
+     * Before Start/Debug: bring `{project parent}/zide` up to date with short timeouts.
+     * Never throws and never blocks the launch; returns one line for the Output console, or null when
+     * there is nothing to report (no ZIDE project / no zide folder).
+     */
+    fun syncBeforeLaunch(projectPath: String): String? {
+        if (!ZideConfigParser.detectZideConfigInProject(projectPath)) return null
+        val workspace = File(projectPath).parentFile ?: return null
+        val zideDir = resolveZideDir(workspace)
+        if (!looksLikeZideRepo(zideDir)) return null
+        return try {
+            when {
+                isGitClone(zideDir) -> {
+                    val result = ZideGitRepoSync.sync(zideDir, ZideGitRepoSync.Timeouts.LAUNCH)
+                    logGitResult(zideDir, result)
+                    if (result.updated) ZideConfigParser.clearCache()
+                    "Zide repo: ${result.message}"
+                }
+                File(zideDir, ".hg").isDirectory -> {
+                    val hg = findHgExecutable() ?: return "Zide repo: Mercurial (hg) not found; using local copy"
+                    val result = pullRepo(hg, zideDir, null, LAUNCH_PULL_TIMEOUT_MS)
+                    if (result.message == "Updated") ZideConfigParser.clearCache()
+                    "Zide repo: ${result.message.replaceFirstChar { it.lowercase() }}"
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            log.warn("ZIDE config repo sync before launch failed", e)
+            "Zide repo: update failed (${redactUrlUserInfo(e.message)}); using local copy"
+        }
+    }
+
+    private fun logGitResult(zideDir: File, result: ZideGitRepoSync.Result) {
+        when (result.outcome) {
+            ZideGitRepoSync.Outcome.UP_TO_DATE, ZideGitRepoSync.Outcome.UPDATED ->
+                log.info("ZIDE config repo (git) ${zideDir.absolutePath}: ${result.message}")
+            else -> log.warn("ZIDE config repo (git) ${zideDir.absolutePath}: ${result.message}")
         }
     }
 
@@ -222,14 +279,19 @@ object ZideConfigRepoService {
         return EnsureResult(true, zideDir, "Cloned", cloned = true)
     }
 
-    private fun pullRepo(hg: String, zideDir: File, indicator: ProgressIndicator?): EnsureResult {
+    private fun pullRepo(
+        hg: String,
+        zideDir: File,
+        indicator: ProgressIndicator?,
+        timeoutMs: Long = PULL_TIMEOUT_MS
+    ): EnsureResult {
         val authUrl = authenticatedCloneUrl()
         indicator?.text2 = "hg pull -u"
         val result = ProcessUtil.executeStreamingAndWait(
             command = listOf(hg, "pull", "-u", "-b", BRANCH, authUrl),
             workingDir = zideDir.absolutePath,
             env = ZeroProxyManager.processEnv(),
-            timeoutMs = PULL_TIMEOUT_MS,
+            timeoutMs = timeoutMs,
             shouldCancel = { checkCanceled(indicator) },
             onStdout = { chunk -> setProgressLine(indicator, chunk) },
             onStderr = { chunk -> setProgressLine(indicator, chunk) }

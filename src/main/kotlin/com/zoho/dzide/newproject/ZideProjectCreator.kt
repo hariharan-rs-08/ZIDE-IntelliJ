@@ -19,6 +19,7 @@ import com.zoho.dzide.parser.PathResolver
 import com.zoho.dzide.parser.SourceFolderDetector
 import com.zoho.dzide.settings.CredentialResolver
 import com.zoho.dzide.tomcat.TomcatManager
+import com.zoho.dzide.util.GitAskPass
 import com.zoho.dzide.util.ProcessUtil
 import com.zoho.dzide.util.ZeroProxyManager
 import com.zoho.dzide.zide.DeploymentConfigPatcher
@@ -416,10 +417,8 @@ class ZideProjectCreator(private val result: ZideProjectWizardDialog.WizardResul
             val cloneEnv = ZeroProxyManager.processEnv().toMutableMap()
             cloneEnv["GIT_TERMINAL_PROMPT"] = "0"
             if (useTypedCreds) {
-                askPassScript = createGitAskPassScript()
-                cloneEnv["GIT_ASKPASS"] = askPassScript.toString()
-                cloneEnv["DZIDE_GIT_USER"] = typedUser
-                cloneEnv["DZIDE_GIT_PASS"] = typedPass
+                askPassScript = GitAskPass.createScript()
+                GitAskPass.applyTo(cloneEnv, askPassScript, typedUser, typedPass)
             }
 
             val cloneResult = ProcessUtil.executeStreamingAndWait(
@@ -477,35 +476,8 @@ class ZideProjectCreator(private val result: ZideProjectWizardDialog.WizardResul
             }
             indicator.text2 = "Clone complete"
         } finally {
-            askPassScript?.let { path ->
-                try {
-                    Files.deleteIfExists(path)
-                } catch (_: Exception) {
-                }
-            }
+            GitAskPass.deleteQuietly(askPassScript)
         }
-    }
-
-    /** Temporary executable script that prints username/password for git's GIT_ASKPASS protocol. */
-    private fun createGitAskPassScript(): Path {
-        val script = Files.createTempFile("dzide-git-askpass-", ".sh")
-        val content = """
-            #!/bin/sh
-            case "${'$'}1" in
-              *Username*|*username*) printf '%s\n' "${'$'}DZIDE_GIT_USER" ;;
-              *) printf '%s\n' "${'$'}DZIDE_GIT_PASS" ;;
-            esac
-        """.trimIndent() + "\n"
-        Files.writeString(script, content)
-        try {
-            Files.setPosixFilePermissions(
-                script,
-                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")
-            )
-        } catch (_: UnsupportedOperationException) {
-            script.toFile().setExecutable(true, true)
-        }
-        return script
     }
 
     /** Clears [target] children and moves [source] children into [target] (keeps [target] directory identity). */

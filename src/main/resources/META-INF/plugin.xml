@@ -53,6 +53,13 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <b>0.1.9</b>
+        <ul>
+            <li>HTTPS on Tomcat 10.1: Tomcat 8.5-style HTTPS connectors are converted to SSLHostConfig + Certificate with their own keystore settings; valid connectors are kept, duplicates removed, no connector or password is added by the plugin</li>
+            <li>install.xml {ZIDE.LINE_SEPARATOR} is supported, so nested multi-line connector entries apply</li>
+            <li>The zide config repository (Git) is updated on project open and before Start/Debug, fast-forward only; local edits are kept (Settings → Tools → Zide)</li>
+            <li>Start and Debug run the pre-launch ANT hook hooks.preservicelaunch.all.calltasks; a failure stops the launch</li>
+        </ul>
         <b>0.1.8</b>
         <ul>
             <li>Start and Debug run Tomcat on the Project SDK and record it as ZIDE.PROJECT_JRE_HOME; a missing JDK blocks the start</li>
