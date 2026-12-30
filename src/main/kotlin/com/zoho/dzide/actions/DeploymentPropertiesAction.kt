@@ -2,9 +2,12 @@ package com.zoho.dzide.actions
 
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.progress.ProgressManager
+import com.zoho.dzide.model.TomcatServer
+import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.tomcat.TomcatServerProvider
 import com.zoho.dzide.util.NotificationUtil
-import com.zoho.dzide.util.PortUtil
+import com.zoho.dzide.util.PortOwnership
 import com.zoho.dzide.zide.DeploymentPropertiesDialog
 import com.zoho.dzide.zide.ZideConfigParser
 
@@ -29,10 +32,28 @@ class DeploymentPropertiesAction : AnAction("Deployment Properties", "Edit ZIDE 
         val serviceKey = properties.serviceKey
 
         val serverProvider = TomcatServerProvider.getInstance(project)
+        val tomcatManager = TomcatManager.getInstance(project)
         val servers = serverProvider.getServers()
-        val serverRunning = servers.any { PortUtil.isPortInUse(it.port) }
 
-        val dialog = DeploymentPropertiesDialog(project, serviceKey, properties.properties, readOnly = serverRunning)
+        // Read-only only while THIS project's own Tomcat runs. A port held by another project's
+        // Tomcat (same default 8080/8443) must not lock the dialog — changing the port is the fix.
+        val owners: Map<TomcatServer, PortOwnership.Owner> = ProgressManager.getInstance()
+            .runProcessWithProgressSynchronously<Map<TomcatServer, PortOwnership.Owner>, RuntimeException>(
+                { servers.associateWith { tomcatManager.portOwner(it) } },
+                "Checking Tomcat Server Status…",
+                false,
+                project
+            )
+        val serverRunning = owners.values.any { it == PortOwnership.Owner.ThisServer }
+        val notice = when {
+            serverRunning -> "The server is running. Stop it to change deployment properties."
+            else -> owners.entries.firstOrNull { it.value is PortOwnership.Owner.Other }?.let { (server, owner) ->
+                "Http Port ${server.port} is in use by ${(owner as PortOwnership.Owner.Other).description}. " +
+                    "Change the Http Port (and Https Port) to run this project alongside it."
+            }
+        }
+
+        val dialog = DeploymentPropertiesDialog(project, serviceKey, properties.properties, readOnly = serverRunning, notice = notice)
 
         if (dialog.showAndGet() && !serverRunning) {
             val updated = dialog.getUpdatedProperties()
@@ -43,6 +64,10 @@ class DeploymentPropertiesAction : AnAction("Deployment Properties", "Edit ZIDE 
             }
 
             ZideConfigParser.writePropertiesToXml(projectPath, serviceKey, changed)
+            if (changed.containsKey("ZIDE.HTTP_PORT")) {
+                ZideConfigParser.clearCache(projectPath)
+                servers.forEach { tomcatManager.syncPortFromZideProperties(it) }
+            }
             NotificationUtil.info(project, "Deployment properties updated successfully.")
         }
     }

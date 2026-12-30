@@ -15,7 +15,6 @@ import com.zoho.dzide.model.TomcatServer
 import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.util.ConsoleUtil
 import com.zoho.dzide.util.NotificationUtil
-import com.zoho.dzide.util.PortUtil
 import com.zoho.dzide.util.ProcessUtil
 import com.zoho.dzide.util.ShellUtil
 import com.zoho.dzide.util.ZeroProxyManager
@@ -137,14 +136,15 @@ class UpdateDeploymentAction : AnAction("Local Build", "Deploy a local zip file 
             ConsoleUtil.print(console, project, "Service: $parentService\n\n", ConsoleViewContentType.SYSTEM_OUTPUT)
 
                     try {
-                        if (PortUtil.isPortInUse(server.port)) {
+                        // Only this project's own Tomcat: another project may hold the same port.
+                        if (tomcatManager.isServerRunning(server)) {
                             ConsoleUtil.print(console, project, "[Stop] Server ${server.name} is running. Stopping...\n", ConsoleViewContentType.SYSTEM_OUTPUT)
                             ApplicationManager.getApplication().invokeLater {
                                 if (!project.isDisposed) {
                                     tomcatManager.stopServer(server)
                                 }
                             }
-                            val stopped = PortUtil.waitForPortRelease(server.port, 30000)
+                            val stopped = tomcatManager.waitUntilStopped(server, 30_000L, 1000L)
                             if (stopped) {
                                 ConsoleUtil.print(console, project, "[Stop] Server stopped.\n\n", ConsoleViewContentType.SYSTEM_OUTPUT)
                             } else {

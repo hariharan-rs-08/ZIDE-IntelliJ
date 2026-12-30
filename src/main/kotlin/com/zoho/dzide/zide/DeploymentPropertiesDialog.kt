@@ -1,7 +1,9 @@
 package com.zoho.dzide.zide
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.util.text.StringUtil
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTextField
 import com.zoho.dzide.settings.PasswordFieldWithToggle
@@ -15,7 +17,9 @@ class DeploymentPropertiesDialog(
     project: Project,
     private val serviceKey: String,
     private val currentProperties: Map<String, String>,
-    private val readOnly: Boolean = false
+    private val readOnly: Boolean = false,
+    /** Shown above the fields, e.g. why the dialog is read-only or which process holds the Http Port. */
+    private val notice: String? = null
 ) : DialogWrapper(project, true) {
 
     enum class FieldValidator {
@@ -152,7 +156,18 @@ class DeploymentPropertiesDialog(
         postgresRadio.addActionListener { updatePostgresFieldsVisibility() }
         updatePostgresFieldsVisibility()
 
-        mainPanel.add(formPanel, BorderLayout.NORTH)
+        if (notice.isNullOrBlank()) {
+            mainPanel.add(formPanel, BorderLayout.NORTH)
+        } else {
+            val noticeLabel = JBLabel("<html><body style='width: 420px'>${StringUtil.escapeXmlEntities(notice)}</body></html>").apply {
+                icon = AllIcons.General.Warning
+                border = BorderFactory.createEmptyBorder(4, 8, 8, 8)
+            }
+            val top = JPanel(BorderLayout())
+            top.add(noticeLabel, BorderLayout.NORTH)
+            top.add(formPanel, BorderLayout.CENTER)
+            mainPanel.add(top, BorderLayout.NORTH)
+        }
         return mainPanel
     }
 

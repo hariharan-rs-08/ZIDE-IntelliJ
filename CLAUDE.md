@@ -3,7 +3,7 @@
 ## Project Identity
 
 - Plugin ID: `com.zoho.dzide`
-- Current Version: 0.1.9
+- Current Version: 0.1.10
 - Language: Kotlin 2.2.0, JVM 21
 - Build: Gradle 9.0 (Kotlin DSL), IntelliJ Platform Plugin 2.16.0
 - Target IDE: IntelliJ IDEA 2024.3+ (Community or Ultimate)
@@ -40,7 +40,7 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 - `persistence/` — TomcatServerState (dzide/tomcat-servers.xml), ZideCacheState (dzide/eclipse-zide.xml)
 - `runconfig/` — TomcatConfigurationType, TomcatRunConfiguration, TomcatRunState, Editor, Options, Factory
 - `toolwindow/` — TomcatToolWindowFactory, TomcatToolbar, TomcatTreeModel, TomcatTreeCellRenderer, TomcatTreePopupHandler
-- `util/` — ProcessUtil, ShellUtil, PortUtil, NotificationUtil, ConsoleUtil, ZeroProxy (Zero Agent detection, launch.proxy.vmargs), ZeroProxyManager (IDE proxy apply/restore, child-process proxy env), ProtocConfig (custom protoc for ANT builds)
+- `util/` — ProcessUtil, ShellUtil, PortUtil, PortOwnership (who listens on a port: free / this server's Tomcat / other), NotificationUtil, ConsoleUtil, ZeroProxy (Zero Agent detection, launch.proxy.vmargs), ZeroProxyManager (IDE proxy apply/restore, child-process proxy env), ProtocConfig (custom protoc for ANT builds)
 - `settings/` — ZideSettingsState, ZideSettingsConfigurable, CmToolConfigurable, WgetConfigurable, GitConfigurable, ZohoRepoConfigurable, PasswordFieldWithToggle
 - `update/` — PluginUpdateChecker (GitHub releases auto-update)
 
@@ -62,7 +62,8 @@ This compiles, tests, and produces the distributable zip. If the build fails, fi
 - **Start:** prepareLaunch (zide config repo update if Settings toggle on → pre-launch ANT hook; hook failure aborts) → configureProjectLibraries → configureCompilerOutput → buildProjectAndWait → cleanWorkDir → pre-start scripts → patchDeploymentConfigs (install.xml → server.xml.orig → server.xml → HTTPS connector fix-up → webapp copy; `Servers/` only when no .orig) → `sh catalina.sh run` with CATALINA_OPTS + JRE_HOME/JAVA_HOME
 - **Java runtime:** Project SDK (owning module's SDK, else Project SDK) is mirrored into service.xml `ZIDE.PROJECT_JRE_HOME` by `ProjectJreResolver` (on project open, on `ModuleRootListener.rootsChanged` via `ProjectSdkSyncListener`, and before Start/Debug), then exported as JRE_HOME/JAVA_HOME. Blank → inherited env. Missing `bin/java` → start blocked. `tomcat/bin/setenv.sh` setting JRE_HOME/JAVA_HOME → warning (never edited)
 - **Debug:** same as start but `sh catalina.sh jpda run` with JPDA_ADDRESS=*:port, then auto-attaches RemoteConfiguration; auto hot-swap enabled (no dialog)
-- **Stop:** destroyProcess → fallback catalina.sh stop -force → lsof + kill -9
+- **Stop:** destroyProcess → fallback catalina.sh stop -force → lsof + kill -9 (only listeners whose `-Dcatalina.base` is this server's folder)
+- **"Running" = this server's own Tomcat** (`TomcatManager.portOwner` / `isServerRunning` via `util/PortOwnership`: live process handle, else the port's listener has `catalina.base` = server path). Another project's Tomcat on the same port is never treated as running, stopped or killed: Start/Debug refuse with "Port N is in use by …"; Deployment Properties stays editable with a warning (read-only only while this server runs); `server.port` follows `ZIDE.HTTP_PORT` (synced on save and before Start/Debug)
 - **Dispose:** on IDE quit, all processes destroyed + force-kill by port
 
 ## Deploy Sync (VFS events via BulkFileListener)

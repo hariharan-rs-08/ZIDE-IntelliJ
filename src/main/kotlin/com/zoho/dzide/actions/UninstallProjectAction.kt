@@ -14,7 +14,6 @@ import com.intellij.ui.components.JBLabel
 import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.tomcat.TomcatServerProvider
 import com.zoho.dzide.util.NotificationUtil
-import com.zoho.dzide.util.PortUtil
 import com.zoho.dzide.zide.ZideConfigParser
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
@@ -58,7 +57,7 @@ class UninstallProjectAction : AnAction("Uninstall Project", "Remove ZIDE projec
                             tomcatManager.stopServer(matchingServer)
                         }
                         var waited = 0
-                        while (PortUtil.isPortInUse(matchingServer.port) && waited < 15_000) {
+                        while (tomcatManager.isServerRunning(matchingServer) && waited < 15_000) {
                             Thread.sleep(1000)
                             waited += 1000
                         }

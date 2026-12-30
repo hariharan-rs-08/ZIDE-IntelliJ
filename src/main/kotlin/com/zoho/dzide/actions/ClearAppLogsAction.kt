@@ -7,7 +7,6 @@ import com.intellij.openapi.ui.Messages
 import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.tomcat.TomcatServerProvider
 import com.zoho.dzide.util.NotificationUtil
-import com.zoho.dzide.util.PortUtil
 import java.nio.file.Files
 import kotlin.io.path.exists
 
@@ -20,7 +19,9 @@ class ClearAppLogsAction : AnAction(
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val servers = TomcatServerProvider.getInstance(project).getServers()
-        val serverRunning = servers.any { it.status == "running" || PortUtil.isPortInUse(it.port) }
+        val manager = TomcatManager.getInstance(project)
+        // This project's own Tomcat only; another project's server on the same port doesn't lock its logs.
+        val serverRunning = servers.any { manager.isServerRunning(it) }
         if (serverRunning) {
             Messages.showErrorDialog(
                 project,

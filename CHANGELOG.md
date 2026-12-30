@@ -4,6 +4,18 @@ All notable changes to the ZIDE IntelliJ plugin are documented here.
 
 ---
 
+## [0.1.10] — 2026-12-30
+
+### Fixed
+- **Another project's Tomcat no longer counts as "my server is running"** — the plugin used to treat any process on the server's port as this project's Tomcat. With two projects on the default 8080 / 8443 (for example ZhareHub running and Visitor newly cloned), the second project was wrongly locked. "Running" now means this project's own Tomcat: the process the plugin started, or the port's listener whose Tomcat folder (`catalina.base`) is this server's folder.
+  - **Deployment Properties** stays editable when another process holds the port, with a warning naming it, so you can change the Http / Https ports. It is read-only only while this project's own server runs.
+  - **Start / Debug** refuse with "Port N is in use by …" instead of trying to stop the other server.
+  - **Stop, Restart, Update Deployment, Uninstall** never stop or kill another project's Tomcat. **Clear App Logs** and the **Servers** tree no longer see it as this project's server.
+- **Force-kill only hits this server's Tomcat** — the Stop fallback used `lsof -ti :port`, which also returned processes merely connected to the port (browsers, curl) and killed them. It now kills only the process listening on the port, and only when it is this server's Tomcat.
+- **Changed Http Port takes effect** — the server's port follows `ZIDE.HTTP_PORT`: updated when Deployment Properties is saved and before every Start / Debug. Before, it kept the port from when the server was added.
+
+---
+
 ## [0.1.9] — 2026-12-23
 
 ### Added

@@ -20,6 +20,7 @@ import com.zoho.dzide.parser.ModuleZidePropsParser
 import com.zoho.dzide.parser.PathResolver
 import com.zoho.dzide.settings.ZideSettingsState
 import com.zoho.dzide.util.NotificationUtil
+import com.zoho.dzide.util.PortOwnership
 import com.zoho.dzide.util.PortUtil
 import com.zoho.dzide.util.ShellUtil
 import com.zoho.dzide.util.ZeroProxy
@@ -588,22 +589,8 @@ class TomcatManager(private val project: Project) : Disposable {
             if (project.isDisposed) return@executeOnPooledThread
             consoleView?.clear()
 
-            if (PortUtil.isPortInUse(server.port)) {
-                log("Server ${server.name} is already running on port ${server.port}. Stopping before restart...")
-                stopServer(server)
-                val maxWait = 15_000L
-                val interval = 500L
-                var waited = 0L
-                while (waited < maxWait && PortUtil.isPortInUse(server.port)) {
-                    Thread.sleep(interval)
-                    waited += interval
-                }
-                if (PortUtil.isPortInUse(server.port)) {
-                    logError("Server did not stop within ${maxWait / 1000}s. Cannot start.")
-                    NotificationUtil.error(project, "Server ${server.name} did not stop. Cannot restart.")
-                    return@executeOnPooledThread
-                }
-            }
+            syncPortFromZideProperties(server)
+            if (!ensurePortFree(server, "start")) return@executeOnPooledThread
 
             if (!prepareLaunch(server)) return@executeOnPooledThread
             runPreStartSetup(server)
@@ -663,22 +650,8 @@ class TomcatManager(private val project: Project) : Disposable {
             if (project.isDisposed) return@executeOnPooledThread
             consoleView?.clear()
 
-            if (PortUtil.isPortInUse(server.port)) {
-                log("Server ${server.name} is already running. Stopping before debug start...")
-                stopServer(server)
-                val maxWait = 15_000L
-                val interval = 500L
-                var waited = 0L
-                while (waited < maxWait && PortUtil.isPortInUse(server.port)) {
-                    Thread.sleep(interval)
-                    waited += interval
-                }
-                if (PortUtil.isPortInUse(server.port)) {
-                    logError("Server did not stop within ${maxWait / 1000}s. Cannot start in debug mode.")
-                    NotificationUtil.error(project, "Server ${server.name} did not stop. Cannot start in debug mode.")
-                    return@executeOnPooledThread
-                }
-            }
+            syncPortFromZideProperties(server)
+            if (!ensurePortFree(server, "debug start")) return@executeOnPooledThread
 
             if (PortUtil.isPortInUse(debugPort)) {
                 logError("Debug port $debugPort is already in use.")
@@ -738,13 +711,17 @@ class TomcatManager(private val project: Project) : Disposable {
         disconnectDebugSession(server)
         removeDebugRunConfig(server)
 
-        if (!PortUtil.isPortInUse(server.port)) {
+        val owner = portOwner(server)
+        if (owner != PortOwnership.Owner.ThisServer) {
             log("Server ${server.name} is not running on port ${server.port}")
-            // Still clear leftover JDWP listener if present
+            if (owner is PortOwnership.Owner.Other) {
+                log("Port ${server.port} is used by ${owner.description} — another server; left running.")
+            }
+            // Still clear a leftover JDWP listener of this server's own Tomcat
             val dp = server.debugPort
-            if (dp != null && dp > 0 && PortUtil.isPortInUse(dp)) {
-                log("HTTP port free but debug port $dp still in use — force killing")
-                forceKillByPort(dp)
+            if (dp != null && dp > 0 && PortOwnership.isOwnedBy(dp, server.path)) {
+                log("HTTP port free but debug port $dp still held by this server's Tomcat — force killing")
+                forceKillByPort(dp, server)
             }
             NotificationUtil.warn(project, "Server ${server.name} is not running!")
             serverProcesses.remove(server.id)
@@ -792,25 +769,26 @@ class TomcatManager(private val project: Project) : Disposable {
             val maxWait = 15_000L
             val interval = 300L
             var waited = 0L
-            while (waited < maxWait && PortUtil.isPortInUse(server.port)) {
+            while (waited < maxWait && isServerRunning(server)) {
                 Thread.sleep(interval)
                 waited += interval
             }
 
-            var stillRunning = PortUtil.isPortInUse(server.port)
+            // Only this server's own Tomcat counts: another project may legitimately hold the same port.
+            var stillRunning = isServerRunning(server)
             if (stillRunning) {
                 // destroyProcess() failed — server is stubborn, force-kill by port
                 log("Server still running on port ${server.port}. Attempting force kill via lsof...")
-                forceKillByPort(server.port)
+                forceKillByPort(server.port, server)
                 Thread.sleep(2000)
-                stillRunning = PortUtil.isPortInUse(server.port)
+                stillRunning = isServerRunning(server)
 
                 // Only clean up the debug port when the HTTP port also needed force-killing.
                 // If destroyProcess() worked cleanly both ports are already free (same JVM).
                 // Checking unconditionally was what killed a new debug server on restart.
                 if (debugPort != null && debugPort > 0 && PortUtil.isPortInUse(debugPort)) {
                     log("Force-killing debug port $debugPort for ${server.name}")
-                    forceKillByPort(debugPort)
+                    forceKillByPort(debugPort, server)
                 }
             }
 
@@ -861,15 +839,15 @@ class TomcatManager(private val project: Project) : Disposable {
         }
     }
 
-    private fun forceKillByPort(port: Int) {
+    /**
+     * Force-kills only the process listening on [port] that is [server]'s own Tomcat (`catalina.base`
+     * = server folder). Never another project's Tomcat, and never clients merely connected to the port.
+     */
+    private fun forceKillByPort(port: Int, server: TomcatServer) {
         try {
-            val lsofResult = com.zoho.dzide.util.ProcessUtil.executeCapturing(
-                command = listOf("lsof", "-ti", ":$port"),
-                timeoutMs = 5000
-            )
-            val pids = lsofResult.stdout.trim().lines().filter { it.isNotBlank() }
+            val pids = PortOwnership.ownedListenerPids(port, server.path)
             if (pids.isEmpty()) {
-                log("No PIDs found via lsof for port $port")
+                log("No Tomcat process of ${server.name} is listening on port $port; nothing to kill")
                 return
             }
             for (pid in pids) {
@@ -885,10 +863,76 @@ class TomcatManager(private val project: Project) : Disposable {
         }
     }
 
+    /**
+     * Who holds [server]'s HTTP port. An attached, live process started by this plugin counts as this
+     * server even before the port is bound. Another project's Tomcat on the same port is [PortOwnership.Owner.Other].
+     */
+    fun portOwner(server: TomcatServer): PortOwnership.Owner {
+        val handler = serverProcesses[server.id]
+        if (handler != null && !handler.isProcessTerminated) return PortOwnership.Owner.ThisServer
+        return PortOwnership.ownerOf(server.port, server.path)
+    }
+
+    /** True only when this server's own Tomcat is running (not merely "something uses its port"). */
+    fun isServerRunning(server: TomcatServer): Boolean = portOwner(server) == PortOwnership.Owner.ThisServer
+
+    /** Polls until this server's own Tomcat is gone; true when stopped within [timeoutMs]. */
+    fun waitUntilStopped(server: TomcatServer, timeoutMs: Long = 15_000L, intervalMs: Long = 500L): Boolean {
+        var waited = 0L
+        while (waited < timeoutMs && isServerRunning(server)) {
+            Thread.sleep(intervalMs)
+            waited += intervalMs
+        }
+        return !isServerRunning(server)
+    }
+
+    /**
+     * `server.port` was copied from `ZIDE.HTTP_PORT` when the server was registered; follow later edits
+     * made in Deployment Properties so port checks look at the port Tomcat will actually use.
+     */
+    fun syncPortFromZideProperties(server: TomcatServer) {
+        val projectPath = project.basePath ?: return
+        val serviceKey = server.zideServiceKey ?: return
+        val props = ZideConfigParser.readZideConfig(projectPath)?.properties ?: return
+        if (props.serviceKey != serviceKey) return
+        val port = props.properties["ZIDE.HTTP_PORT"]?.trim()?.toIntOrNull() ?: return
+        if (port !in 1..65535 || port == server.port) return
+        log("HTTP port for ${server.name}: ${server.port} → $port (ZIDE.HTTP_PORT)")
+        serverProvider.updateServer(server.id, mapOf("port" to port))
+        server.port = port
+    }
+
+    /**
+     * Before Start/Debug: free port → go; this server's own Tomcat → stop it first; another process
+     * (e.g. a different project's Tomcat on the same default port) → refuse and say who holds it.
+     */
+    private fun ensurePortFree(server: TomcatServer, actionLabel: String): Boolean {
+        when (val owner = portOwner(server)) {
+            PortOwnership.Owner.Free -> return true
+            is PortOwnership.Owner.Other -> {
+                val message = "Port ${server.port} is in use by ${owner.description}. " +
+                    "Stop that server or change this project's Http Port in Deployment Properties."
+                logError(message)
+                NotificationUtil.error(project, message)
+                return false
+            }
+            PortOwnership.Owner.ThisServer -> {
+                log("Server ${server.name} is already running on port ${server.port}. Stopping before $actionLabel...")
+                stopServer(server)
+                if (!waitUntilStopped(server)) {
+                    logError("Server did not stop within 15s. Cannot $actionLabel.")
+                    NotificationUtil.error(project, "Server ${server.name} did not stop. Cannot $actionLabel.")
+                    return false
+                }
+                return true
+            }
+        }
+    }
+
     fun refreshAllServerStatus() {
         log("Refreshing status for all servers...")
         for (server in serverProvider.getServers()) {
-            val isRunning = PortUtil.isPortInUse(server.port)
+            val isRunning = isServerRunning(server)
             val newStatus = if (isRunning) "running" else "stopped"
             if (server.status != newStatus) {
                 log("${server.name}: Status updated from ${server.status} to $newStatus")
@@ -927,7 +971,7 @@ class TomcatManager(private val project: Project) : Disposable {
         preferredWarFilePath: String?
     ): String? {
         val warFile = resolveConfiguredWarFile(preferredWarFilePath)
-        val isRunning = PortUtil.isPortInUse(server.port)
+        val isRunning = isServerRunning(server)
 
         if (warFile != null) {
             deployWarFile(server, warFile, contextPath)
@@ -957,7 +1001,7 @@ class TomcatManager(private val project: Project) : Disposable {
             log("No WAR configured for ${server.name}. Proceeding with debug start without deployment.")
         }
 
-        val isRunning = PortUtil.isPortInUse(server.port)
+        val isRunning = isServerRunning(server)
         if (!isRunning) {
             startServerInDebug(server, debugPort)
         } else {
@@ -992,7 +1036,7 @@ class TomcatManager(private val project: Project) : Disposable {
         }
         for (server in serverProvider.getServers()) {
             if (server.status == "running" && PortUtil.isPortInUse(server.port)) {
-                forceKillByPort(server.port)
+                forceKillByPort(server.port, server)
             }
         }
         serverProcesses.clear()

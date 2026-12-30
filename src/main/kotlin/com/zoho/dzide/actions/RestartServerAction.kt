@@ -4,7 +4,6 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.zoho.dzide.tomcat.TomcatManager
 import com.zoho.dzide.util.NotificationUtil
-import com.zoho.dzide.util.PortUtil
 
 class RestartServerAction : AnAction("Restart", "Restart Tomcat server", null) {
 
@@ -13,8 +12,9 @@ class RestartServerAction : AnAction("Restart", "Restart Tomcat server", null) {
         val server = ServerActionUtil.getSelectedServer(e) ?: return
         val manager = TomcatManager.getInstance(project)
 
-        if (!PortUtil.isPortInUse(server.port)) {
-            // Not running — just start
+        if (!manager.isServerRunning(server)) {
+            // Not running (a port held by another project's Tomcat doesn't count) — just start;
+            // Start reports the port conflict if there is one.
             manager.startServer(server)
             return
         }
@@ -26,11 +26,11 @@ class RestartServerAction : AnAction("Restart", "Restart Tomcat server", null) {
             val maxWait = 15_000L
             val interval = 500L
             var waited = 0L
-            while (waited < maxWait && PortUtil.isPortInUse(server.port)) {
+            while (waited < maxWait && manager.isServerRunning(server)) {
                 Thread.sleep(interval)
                 waited += interval
             }
-            if (!PortUtil.isPortInUse(server.port)) {
+            if (!manager.isServerRunning(server)) {
                 manager.startServer(server)
             } else {
                 NotificationUtil.error(project, "Restart failed: server did not stop within ${maxWait / 1000}s")

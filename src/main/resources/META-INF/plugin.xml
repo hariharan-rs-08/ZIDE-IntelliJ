@@ -53,6 +53,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <b>0.1.10</b>
+        <ul>
+            <li>A port held by another project's Tomcat no longer makes this project's server look running: Deployment Properties stays editable (with a warning) so ports can be changed, and Start/Debug report the conflict instead of stopping the other server</li>
+            <li>Stop, Restart, Update Deployment and Uninstall never stop or kill another project's Tomcat; force-kill only targets this server's own Tomcat process, not clients connected to the port</li>
+            <li>The server port follows ZIDE.HTTP_PORT after Deployment Properties changes</li>
+        </ul>
         <b>0.1.9</b>
         <ul>
             <li>HTTPS on Tomcat 10.1: Tomcat 8.5-style HTTPS connectors are converted to SSLHostConfig + Certificate with their own keystore settings; valid connectors are kept, duplicates removed, no connector or password is added by the plugin</li>
